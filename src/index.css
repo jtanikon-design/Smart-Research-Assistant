@@ -7,10 +7,18 @@
 }
 
 @layer base {
+  html,
+  body {
+    width: 100%;
+    height: 100%;
+    overflow-x: clip;
+  }
+
   body {
     font-family: var(--font-sans);
     background-color: #fcfcfd;
     color: #111318;
+    -webkit-text-size-adjust: 100%;
   }
 
   h1,
@@ -29,6 +37,18 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 @keyframes orb-breathe {

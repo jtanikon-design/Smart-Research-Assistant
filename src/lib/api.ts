@@ -1,6 +1,9 @@
 import type {
+  ArxivPaper,
   AuthUser,
   ChatMessage,
+  CorpusAnalysisResult,
+  LiteratureMatrixResult,
   ResearchDocument,
   ResearchSession,
   ResearchTaskMode,
@@ -290,6 +293,95 @@ export async function streamComparison(params: {
       }
     },
   });
+}
+
+export async function generateLiteratureMatrix(params: {
+  documentIds: string[];
+  columns: string[];
+}): Promise<LiteratureMatrixResult> {
+  const res = await fetch('/api/intelligence/matrix', {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(params),
+  });
+  return parseJsonResponse<LiteratureMatrixResult>(res);
+}
+
+export async function runCorpusAnalysis(params: {
+  documentIds: string[];
+  focusTopic?: string;
+}): Promise<CorpusAnalysisResult> {
+  const res = await fetch('/api/intelligence/analysis', {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(params),
+  });
+  return parseJsonResponse<CorpusAnalysisResult>(res);
+}
+
+export async function streamReviewOrDraft(params: {
+  mode: 'related_work' | 'peer_review';
+  documentIds: string[];
+  topicOrDraft: string;
+  onSources: (data: { citations: RetrievedCitation[]; retrieval: RetrievalMetadata }) => void;
+  onDelta: (delta: string) => void;
+  onDone: (data: {
+    content: string;
+    citations: RetrievedCitation[];
+    retrieval: RetrievalMetadata;
+  }) => void;
+  onError: (message: string) => void;
+}): Promise<void> {
+  const res = await fetch('/api/intelligence/review/stream', {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      mode: params.mode,
+      documentIds: params.documentIds,
+      topicOrDraft: params.topicOrDraft,
+    }),
+  });
+
+  await consumeSseStream(res, {
+    onEvent: (eventName, payload) => {
+      if (eventName === 'sources') {
+        params.onSources(
+          payload as { citations: RetrievedCitation[]; retrieval: RetrievalMetadata }
+        );
+      } else if (eventName === 'delta') {
+        params.onDelta(String(payload.text ?? ''));
+      } else if (eventName === 'done') {
+        params.onDone(
+          payload as {
+            content: string;
+            citations: RetrievedCitation[];
+            retrieval: RetrievalMetadata;
+          }
+        );
+      } else if (eventName === 'error') {
+        params.onError(String(payload.error ?? 'Generation failed.'));
+      }
+    },
+  });
+}
+
+export async function searchArxiv(query: string): Promise<ArxivPaper[]> {
+  const res = await fetch(`/api/discover/arxiv?q=${encodeURIComponent(query)}`, {
+    headers: authHeaders(),
+  });
+  const data = await parseJsonResponse<{ papers: ArxivPaper[] }>(res);
+  return data.papers;
+}
+
+export async function importArxivPaper(
+  paper: ArxivPaper
+): Promise<{ document: ResearchDocument; importedFullPdf: boolean }> {
+  const res = await fetch('/api/discover/import', {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ paper }),
+  });
+  return parseJsonResponse<{ document: ResearchDocument; importedFullPdf: boolean }>(res);
 }
 
 export function downloadTextFile(filename: string, content: string, mimeType = 'text/markdown') {

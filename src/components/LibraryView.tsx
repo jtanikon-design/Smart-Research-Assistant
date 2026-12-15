@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   Check,
   Copy,
   Download,
@@ -29,6 +30,7 @@ export function LibraryView({
 }: LibraryViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [isMobileDetailOpen, setIsMobileDetailOpen] = useState(false);
   const [copiedBibtexId, setCopiedBibtexId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
@@ -67,7 +69,10 @@ export function LibraryView({
     setDeletingId(id);
     try {
       await onDeleteDocument(id);
-      if (selectedId === id) setSelectedId(null);
+      if (selectedId === id) {
+        setSelectedId(null);
+        setIsMobileDetailOpen(false);
+      }
     } finally {
       setDeletingId(null);
     }
@@ -75,13 +80,13 @@ export function LibraryView({
 
   if (isLoading) {
     return (
-      <div className="p-8 space-y-4">
-        <div className="h-9 w-72 bg-slate-200/70 rounded-xl animate-pulse" />
+      <div className="p-4 sm:p-8 space-y-4">
+        <div className="h-9 w-64 max-w-full bg-slate-200/70 rounded-xl animate-pulse" />
         <div className="border border-slate-200 rounded-2xl bg-white divide-y divide-slate-200">
           {[1, 2, 3].map((row) => (
-            <div key={row} className="h-14 px-5 flex items-center justify-between">
-              <div className="h-4 w-64 bg-slate-200/70 rounded animate-pulse" />
-              <div className="h-4 w-24 bg-slate-100 rounded animate-pulse" />
+            <div key={row} className="h-14 px-5 flex items-center justify-between gap-4">
+              <div className="h-4 w-52 max-w-[65%] bg-slate-200/70 rounded animate-pulse" />
+              <div className="h-4 w-16 bg-slate-100 rounded animate-pulse" />
             </div>
           ))}
         </div>
@@ -101,7 +106,7 @@ export function LibraryView({
         <button
           type="button"
           onClick={onOpenUpload}
-          className="mt-5 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#111318] hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+          className="mt-5 min-h-[44px] inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#111318] hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
         >
           <Upload className="w-4 h-4" />
           Upload First Paper
@@ -111,28 +116,32 @@ export function LibraryView({
   }
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
-      {/* Paper Table / List */}
-      <div className="flex-1 min-w-0 flex flex-col border-b lg:border-b-0 lg:border-r border-slate-200/90 bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-slate-200/80">
-          <div className="relative flex-1 min-w-[200px] max-w-sm">
+    <div className="flex-1 min-h-0 flex flex-col lg:flex-row relative overflow-hidden">
+      {/* Paper Table / List (hidden on < lg when viewing a paper detail) */}
+      <div
+        className={`flex-1 min-w-0 min-h-0 flex-col lg:border-r border-slate-200/90 bg-white ${
+          isMobileDetailOpen ? 'hidden lg:flex' : 'flex'
+        }`}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200/80 shrink-0">
+          <div className="relative flex-1 min-w-0 sm:max-w-sm">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Filter by title, author, or keyword..."
-              className="w-full pl-9 pr-3 py-1.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-[#111318]"
+              className="w-full min-h-[40px] pl-9 pr-3 py-1.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-[#111318]"
             />
           </div>
-          <div className="flex items-center gap-4 text-xs text-slate-500">
+          <div className="flex items-center justify-between sm:justify-end gap-4 text-xs text-slate-500 shrink-0">
             <span className="font-mono tabular-nums">
               {filteredDocs.length} of {documents.length} papers
             </span>
             <button
               type="button"
               onClick={handleExportAllBibtex}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-[#E5482E] transition-colors whitespace-nowrap cursor-pointer"
+              className="min-h-[36px] inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-[#E5482E] transition-colors whitespace-nowrap cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               Export All BibTeX
@@ -141,13 +150,19 @@ export function LibraryView({
         </div>
 
         <div className="flex-1 overflow-y-auto">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full text-left border-collapse table-fixed">
             <thead>
               <tr className="border-b border-slate-200/80 text-xs font-medium text-slate-500 bg-slate-50/70">
-                <th className="py-2.5 px-6">Paper</th>
-                <th className="py-2.5 px-3 text-right whitespace-nowrap">Pages</th>
-                <th className="py-2.5 px-3 text-right whitespace-nowrap">Chunks</th>
-                <th className="py-2.5 px-6 text-right whitespace-nowrap">Status</th>
+                <th className="py-2.5 px-4 sm:px-6 w-auto">Paper</th>
+                <th className="hidden sm:table-cell py-2.5 px-3 text-right w-20 whitespace-nowrap">
+                  Pages
+                </th>
+                <th className="hidden md:table-cell py-2.5 px-3 text-right w-20 whitespace-nowrap">
+                  Chunks
+                </th>
+                <th className="py-2.5 px-4 sm:px-6 text-right w-20 sm:w-24 whitespace-nowrap">
+                  Status
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/80">
@@ -156,25 +171,32 @@ export function LibraryView({
                 return (
                   <tr
                     key={doc.id}
-                    onClick={() => setSelectedId(doc.id)}
+                    onClick={() => {
+                      setSelectedId(doc.id);
+                      setIsMobileDetailOpen(true);
+                    }}
                     className={`transition-colors cursor-pointer ${
                       isSelected ? 'bg-[#FFF5F2]' : 'hover:bg-slate-50'
                     }`}
                   >
-                    <td className="py-3.5 px-6 max-w-md">
+                    <td className="py-3.5 px-4 sm:px-6 min-w-0">
                       <p className="text-sm font-medium text-[#111318] truncate">{doc.title}</p>
                       <p className="text-xs text-slate-500 truncate mt-0.5">
-                        {doc.authors.slice(0, 3).join(', ')}
-                        {doc.authors.length > 3 ? ' et al.' : ''} · {doc.year} · {doc.filename}
+                        {doc.authors.slice(0, 2).join(', ')}
+                        {doc.authors.length > 2 ? ' et al.' : ''} · {doc.year}
+                        <span className="sm:hidden font-mono tabular-nums">
+                          {' '}
+                          · {doc.pageCount}p · {doc.chunkCount} chunks
+                        </span>
                       </p>
                     </td>
-                    <td className="py-3.5 px-3 text-right text-xs font-mono text-slate-600 tabular-nums whitespace-nowrap">
+                    <td className="hidden sm:table-cell py-3.5 px-3 text-right text-xs font-mono text-slate-600 tabular-nums whitespace-nowrap">
                       {doc.pageCount}
                     </td>
-                    <td className="py-3.5 px-3 text-right text-xs font-mono text-slate-600 tabular-nums whitespace-nowrap">
+                    <td className="hidden md:table-cell py-3.5 px-3 text-right text-xs font-mono text-slate-600 tabular-nums whitespace-nowrap">
                       {doc.chunkCount}
                     </td>
-                    <td className="py-3.5 px-6 text-right text-xs font-medium text-emerald-700 whitespace-nowrap">
+                    <td className="py-3.5 px-4 sm:px-6 text-right text-xs font-medium text-emerald-700 whitespace-nowrap">
                       Indexed
                     </td>
                   </tr>
@@ -191,15 +213,28 @@ export function LibraryView({
         </div>
       </div>
 
-      {/* Structured Paper Breakdown Panel */}
+      {/* Structured Paper Breakdown Panel (Full view on < lg when selected; split-pane on lg+) */}
       {activeDoc && (
-        <div className="w-full lg:w-[460px] xl:w-[520px] shrink-0 overflow-y-auto bg-[#FCFCFD] p-6 space-y-6">
+        <div
+          className={`w-full lg:w-[440px] xl:w-[500px] shrink-0 overflow-y-auto bg-[#FCFCFD] p-5 sm:p-6 space-y-6 ${
+            isMobileDetailOpen ? 'block flex-1 lg:flex-none' : 'hidden lg:block'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setIsMobileDetailOpen(false)}
+            className="lg:hidden min-h-[40px] inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-[#111318] -mt-1 cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            Back to Paper Library
+          </button>
+
           <div className="space-y-2 pb-5 border-b border-slate-200/80">
-            <h2 className="text-lg font-semibold text-[#111318] leading-snug">
+            <h2 className="text-base sm:text-lg font-semibold text-[#111318] leading-snug break-words">
               {activeDoc.title}
             </h2>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-              <span>{activeDoc.authors.join(', ')}</span>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+              <span className="break-words">{activeDoc.authors.join(', ')}</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">{activeDoc.year}</span>
               <span aria-hidden="true">·</span>
@@ -214,7 +249,7 @@ export function LibraryView({
               <button
                 type="button"
                 onClick={() => onAskAboutDocument(activeDoc.id)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#111318] hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#111318] hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
               >
                 <MessageSquare className="w-3.5 h-3.5" />
                 Query This Paper
@@ -222,7 +257,7 @@ export function LibraryView({
               <button
                 type="button"
                 onClick={() => handleCopyBibtex(activeDoc)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:border-slate-300 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:border-slate-300 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
               >
                 {copiedBibtexId === activeDoc.id ? (
                   <>
@@ -240,7 +275,7 @@ export function LibraryView({
                 type="button"
                 disabled={deletingId === activeDoc.id}
                 onClick={() => handleDelete(activeDoc.id)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-slate-200 hover:border-red-300 hover:bg-red-50 rounded-xl transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40"
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-slate-200 hover:border-red-300 hover:bg-red-50 rounded-xl transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 {deletingId === activeDoc.id ? 'Removing...' : 'Delete'}
@@ -259,7 +294,7 @@ export function LibraryView({
               <ol className="space-y-2 text-sm leading-relaxed text-slate-700">
                 {activeDoc.summary.keyFindings.map((finding, idx) => (
                   <li key={idx} className="flex gap-2.5">
-                    <span className="font-mono text-xs text-[#E5482E] tabular-nums pt-0.5">
+                    <span className="font-mono text-xs text-[#E5482E] tabular-nums pt-0.5 shrink-0">
                       0{idx + 1}.
                     </span>
                     <span>{finding}</span>

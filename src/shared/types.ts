@@ -96,3 +96,73 @@ export interface SystemStatusResponse {
     activeBackend: 'mongodb' | 'memory-fallback';
   };
 }
+
+// --- Standout Research Intelligence Types ---
+
+export interface MatrixCell {
+  column: string;
+  value: string;
+  evidenceQuote: string;
+  pageNumber: number;
+  confidence: 'Direct' | 'Inferred' | 'Not Reported';
+}
+
+export interface LiteratureMatrixRow {
+  documentId: string;
+  documentTitle: string;
+  authors: string[];
+  year: string;
+  cells: MatrixCell[];
+}
+
+export interface LiteratureMatrixResult {
+  columns: string[];
+  rows: LiteratureMatrixRow[];
+  generatedAt: string;
+}
+
+export interface ConsensusPoint {
+  topic: string;
+  summary: string;
+  supportingPapers: string[];
+  citationNumbers: number[];
+}
+
+export interface ContradictionPoint {
+  topic: string;
+  paperA: string;
+  claimA: string;
+  paperB: string;
+  claimB: string;
+  possibleReason: string;
+  citationNumbers: number[];
+}
+
+export interface ResearchGap {
+  title: string;
+  gapDescription: string;
+  proposedHypothesis: string;
+  suggestedExperiment: string;
+  sourcePapers: string[];
+  citationNumbers: number[];
+}
+
+export interface CorpusAnalysisResult {
+  consensus: ConsensusPoint[];
+  contradictions: ContradictionPoint[];
+  gaps: ResearchGap[];
+  citations: RetrievedCitation[];
+  retrieval: RetrievalMetadata;
+}
+
+export interface ArxivPaper {
+  arxivId: string;
+  title: string;
+  authors: string[];
+  year: string;
+  published: string;
+  summary: string;
+  categories: string[];
+  pdfUrl: string;
+  absUrl: string;
+}

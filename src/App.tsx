@@ -4,15 +4,15 @@ import {
   BookOpen,
   ChevronDown,
   ClipboardList,
-  Columns2,
+  Compass,
   Download,
   FileSearch,
   FileText,
+  FlaskConical,
   History,
   Home,
   Library,
   LogOut,
-  Menu,
   Paperclip,
   Plus,
   Quote,
@@ -25,7 +25,8 @@ import {
 } from 'lucide-react';
 import { AuthModal } from './components/AuthModal.tsx';
 import { CitationVaultView } from './components/CitationVaultView.tsx';
-import { CompareView } from './components/CompareView.tsx';
+import { DiscoverView } from './components/DiscoverView.tsx';
+import { IntelligenceStudioView } from './components/IntelligenceStudioView.tsx';
 import { LibraryView } from './components/LibraryView.tsx';
 import { MarkdownRenderer } from './components/MarkdownRenderer.tsx';
 import { BrandMark, ResearchOrb } from './components/ResearchOrb.tsx';
@@ -53,7 +54,7 @@ import type {
   RetrievedCitation,
 } from './shared/types.ts';
 
-type WorkspaceView = 'explore' | 'library' | 'compare' | 'citations';
+type WorkspaceView = 'explore' | 'discover' | 'library' | 'studio' | 'citations';
 
 interface TaskTabConfig {
   id: ResearchTaskMode;
@@ -402,9 +403,9 @@ export default function App() {
 
   const scopeSummaryLabel =
     documents.length === 0
-      ? 'No papers yet'
+      ? 'Add papers'
       : scopedDocIds.length > 0
-        ? `${scopedDocIds.length} of ${documents.length} papers`
+        ? `${scopedDocIds.length}/${documents.length} papers`
         : `All ${documents.length} ${documents.length === 1 ? 'paper' : 'papers'}`;
 
   const renderCommandComposer = (compact: boolean) => (
@@ -412,7 +413,7 @@ export default function App() {
       {/* Attached Folder-Style Mode Tabs */}
       {!compact && (
         <div
-          className="flex items-end overflow-x-auto no-scrollbar px-1"
+          className="flex items-end overflow-x-auto no-scrollbar px-0.5 sm:px-1"
           role="tablist"
           aria-label="Research mode"
         >
@@ -434,11 +435,11 @@ export default function App() {
                 role="tab"
                 aria-selected={isActive}
                 onClick={() => setTaskMode(tab.id)}
-                className={`relative flex items-center gap-2 px-4 py-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer border border-b-0 rounded-t-2xl ${
+                className={`relative flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 sm:py-2.5 text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer border border-b-0 rounded-t-2xl ${
                   idx > 0 ? '-ml-px' : ''
                 } ${
                   isActive
-                    ? 'bg-white text-[#111318] border-slate-200/90 z-10 pb-3 -mb-px'
+                    ? 'bg-white text-[#111318] border-slate-200/90 z-10 pb-2.5 sm:pb-3 -mb-px'
                     : 'bg-slate-50/80 text-slate-500 border-slate-200/70 hover:text-[#111318] hover:bg-white/70'
                 }`}
               >
@@ -458,11 +459,11 @@ export default function App() {
       <form
         onSubmit={handleFormSubmit}
         className={`bg-white border border-slate-200/90 shadow-[0_8px_30px_rgba(17,19,24,0.045)] transition-colors focus-within:border-slate-300 ${
-          compact ? 'rounded-2xl p-3' : 'rounded-2xl rounded-tl-none p-4 sm:p-5'
+          compact ? 'rounded-2xl p-3' : 'rounded-2xl rounded-tl-none p-3.5 sm:p-5'
         }`}
       >
         {compact && (
-          <div className="flex items-center gap-1 pb-2.5 mb-2 border-b border-slate-100 overflow-x-auto">
+          <div className="flex items-center gap-1 pb-2 mb-2 border-b border-slate-100 overflow-x-auto no-scrollbar">
             {TASK_TABS.map((tab) => {
               const isActive = taskMode === tab.id;
               return (
@@ -470,7 +471,7 @@ export default function App() {
                   key={tab.id}
                   type="button"
                   onClick={() => setTaskMode(tab.id)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     isActive
                       ? 'bg-[#FFF3F0] text-[#C8371E]'
                       : 'text-slate-500 hover:text-[#111318] hover:bg-slate-50'
@@ -490,20 +491,21 @@ export default function App() {
           onKeyDown={handleKeyDown}
           disabled={isStreaming}
           placeholder={activeTabConfig.placeholder}
-          className="w-full text-[15px] leading-relaxed text-[#111318] placeholder:text-slate-400 bg-transparent focus:outline-none resize-none"
+          className="w-full text-sm sm:text-[15px] leading-relaxed text-[#111318] placeholder:text-slate-400 bg-transparent focus:outline-none resize-none"
         />
 
         {/* Composer Action Footer */}
         <div className="flex items-center justify-between gap-2 pt-2.5 mt-1">
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap min-w-0">
             {/* Attach / Upload PDF */}
             <button
               type="button"
               onClick={() => setIsUploadOpen(true)}
               title="Upload PDF, TXT, or paste paper text"
-              className="w-8 h-8 inline-flex items-center justify-center text-slate-500 hover:text-[#111318] bg-white border border-slate-200 hover:border-slate-300 rounded-full transition-colors cursor-pointer shrink-0"
+              aria-label="Upload paper"
+              className="w-9 h-9 sm:w-8 sm:h-8 inline-flex items-center justify-center text-slate-500 hover:text-[#111318] bg-white border border-slate-200 hover:border-slate-300 rounded-full transition-colors cursor-pointer shrink-0"
             >
-              <Paperclip className="w-3.5 h-3.5" />
+              <Paperclip className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
             </button>
 
             {/* Retrieval Mode Selector */}
@@ -514,7 +516,7 @@ export default function App() {
                   setIsRetrievalPopoverOpen((v) => !v);
                   setIsScopePopoverOpen(false);
                 }}
-                className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-[#111318] bg-white border border-slate-200 hover:border-slate-300 rounded-full transition-colors whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-9 sm:h-8 px-3 text-xs font-medium text-[#111318] bg-white border border-slate-200 hover:border-slate-300 rounded-full transition-colors whitespace-nowrap cursor-pointer"
               >
                 <span className="w-2 h-2 rounded-full bg-[#E5482E]" aria-hidden="true" />
                 <span className="capitalize">{retrievalMode}</span>
@@ -522,7 +524,7 @@ export default function App() {
               </button>
 
               {isRetrievalPopoverOpen && (
-                <div className="absolute left-0 bottom-10 z-30 w-56 bg-white border border-slate-200 rounded-2xl shadow-lg p-1.5">
+                <div className="absolute left-0 bottom-11 sm:bottom-10 z-30 w-56 max-w-[calc(100vw-2rem)] bg-white border border-slate-200 rounded-2xl shadow-lg p-1.5">
                   {(
                     [
                       {
@@ -575,14 +577,14 @@ export default function App() {
                   setIsScopePopoverOpen((v) => !v);
                   setIsRetrievalPopoverOpen(false);
                 }}
-                className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-slate-600 hover:text-[#111318] bg-white border border-slate-200 hover:border-slate-300 rounded-full transition-colors whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-9 sm:h-8 px-3 text-xs font-medium text-slate-600 hover:text-[#111318] bg-white border border-slate-200 hover:border-slate-300 rounded-full transition-colors whitespace-nowrap cursor-pointer"
               >
-                <SlidersHorizontal className="w-3 h-3 text-slate-400" />
+                <SlidersHorizontal className="w-3 h-3 text-slate-400 shrink-0" />
                 <span>{scopeSummaryLabel}</span>
               </button>
 
               {isScopePopoverOpen && documents.length > 0 && (
-                <div className="absolute left-0 bottom-10 z-30 w-72 bg-white border border-slate-200 rounded-2xl shadow-lg p-3 space-y-2">
+                <div className="absolute left-0 sm:left-0 bottom-11 sm:bottom-10 z-30 w-68 max-w-[calc(100vw-2rem)] bg-white border border-slate-200 rounded-2xl shadow-lg p-3 space-y-2">
                   <div className="flex items-center justify-between px-1">
                     <span className="text-xs font-semibold text-[#111318]">Paper Scope</span>
                     {scopedDocIds.length > 0 && (
@@ -601,13 +603,13 @@ export default function App() {
                       return (
                         <label
                           key={doc.id}
-                          className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-slate-50 cursor-pointer text-xs text-slate-700"
+                          className="flex items-center gap-2.5 px-2 py-2 rounded-lg hover:bg-slate-50 cursor-pointer text-xs text-slate-700"
                         >
                           <input
                             type="checkbox"
                             checked={checked}
                             onChange={() => handleToggleScopedDoc(doc.id)}
-                            className="w-3.5 h-3.5 accent-[#E5482E] rounded cursor-pointer shrink-0"
+                            className="w-4 h-4 accent-[#E5482E] rounded cursor-pointer shrink-0"
                           />
                           <span className="truncate" title={doc.title}>
                             {doc.title}
@@ -626,7 +628,7 @@ export default function App() {
             type="submit"
             disabled={isStreaming || !questionInput.trim()}
             aria-label="Send research query"
-            className="w-9 h-9 inline-flex items-center justify-center text-white bg-[#111318] hover:bg-slate-800 rounded-full transition-colors shrink-0 cursor-pointer disabled:opacity-35"
+            className="w-10 h-10 sm:w-9 sm:h-9 inline-flex items-center justify-center text-white bg-[#111318] hover:bg-slate-800 rounded-full transition-colors shrink-0 cursor-pointer disabled:opacity-35"
           >
             <ArrowUp className="w-4 h-4" />
           </button>
@@ -642,23 +644,28 @@ export default function App() {
     count?: number;
   }[] = [
     { id: 'explore', label: 'Explore', icon: Home },
+    { id: 'discover', label: 'Discover', icon: Compass },
     { id: 'library', label: 'Library', icon: Library, count: documents.length },
-    { id: 'compare', label: 'Compare', icon: Columns2 },
+    { id: 'studio', label: 'Studio', icon: FlaskConical },
     { id: 'citations', label: 'Citations', icon: Quote },
   ];
 
+  const mobileNavItems = navItems.filter((item) => item.id !== 'citations');
+
   const viewTitle =
     activeView === 'explore'
-      ? activeSession?.title || 'Research Studio'
-      : activeView === 'library'
-        ? 'Paper Library'
-        : activeView === 'compare'
-          ? 'Compare Papers'
-          : 'Citation Vault';
+      ? activeSession?.title || 'Research Explorer'
+      : activeView === 'discover'
+        ? 'Discover arXiv'
+        : activeView === 'library'
+          ? 'Paper Library'
+          : activeView === 'studio'
+            ? 'Intelligence Studio'
+            : 'Citation Vault';
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-dot-grid text-[#111318]">
-      {/* Slim Left Icon Rail (Desktop) */}
+    <div className="h-[100dvh] w-full overflow-hidden flex flex-col md:flex-row bg-dot-grid text-[#111318]">
+      {/* Slim Left Icon Rail (Tablet & Desktop) */}
       <aside className="hidden md:flex flex-col items-center justify-between w-[68px] bg-white/95 border-r border-slate-200/80 py-4 shrink-0 z-20">
         <div className="flex flex-col items-center gap-5">
           <button
@@ -687,7 +694,7 @@ export default function App() {
                       setActiveView(item.id);
                     }
                   }}
-                  className={`relative w-10 h-10 inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                  className={`relative w-11 h-11 inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                     isActive
                       ? 'bg-[#FFF3F0] text-[#E5482E]'
                       : 'text-slate-400 hover:text-[#111318] hover:bg-slate-100'
@@ -695,7 +702,7 @@ export default function App() {
                 >
                   <Icon className="w-[18px] h-[18px]" />
                   {typeof item.count === 'number' && item.count > 0 && (
-                    <span className="absolute -top-0.5 -right-0.5 text-[10px] font-mono font-medium text-slate-600 bg-white border border-slate-200 rounded-full min-w-[16px] h-4 px-1 inline-flex items-center justify-center tabular-nums">
+                    <span className="absolute top-0.5 right-0.5 text-[10px] font-mono font-medium text-slate-600 bg-white border border-slate-200 rounded-full min-w-[16px] h-4 px-1 inline-flex items-center justify-center tabular-nums">
                       {item.count}
                     </span>
                   )}
@@ -710,7 +717,7 @@ export default function App() {
               title="Research History"
               aria-label="Research History"
               onClick={() => setIsHistoryDrawerOpen((v) => !v)}
-              className={`w-10 h-10 inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+              className={`w-11 h-11 inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                 isHistoryDrawerOpen
                   ? 'bg-[#111318] text-white'
                   : 'text-slate-400 hover:text-[#111318] hover:bg-slate-100'
@@ -724,7 +731,7 @@ export default function App() {
               title="Upload Paper"
               aria-label="Upload Paper"
               onClick={() => setIsUploadOpen(true)}
-              className="w-10 h-10 inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-[#111318] hover:bg-slate-100 transition-colors cursor-pointer"
+              className="w-11 h-11 inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-[#111318] hover:bg-slate-100 transition-colors cursor-pointer"
             >
               <Plus className="w-[18px] h-[18px]" />
             </button>
@@ -739,7 +746,7 @@ export default function App() {
               onClick={() => setIsAuthOpen(true)}
               title="Sign in or create account"
               aria-label="Sign in"
-              className="w-9 h-9 rounded-full bg-[#111318] text-white inline-flex items-center justify-center hover:bg-slate-800 transition-colors cursor-pointer"
+              className="w-10 h-10 rounded-full bg-[#111318] text-white inline-flex items-center justify-center hover:bg-slate-800 transition-colors cursor-pointer"
             >
               <User className="w-4 h-4" />
             </button>
@@ -747,7 +754,7 @@ export default function App() {
             <>
               <div
                 title={`${user?.name} (${user?.email})`}
-                className="w-9 h-9 rounded-full bg-[#111318] text-white text-xs font-semibold inline-flex items-center justify-center"
+                className="w-10 h-10 rounded-full bg-[#111318] text-white text-xs font-semibold inline-flex items-center justify-center"
               >
                 {userInitials}
               </div>
@@ -756,7 +763,7 @@ export default function App() {
                 onClick={handleSignOut}
                 title="Sign out"
                 aria-label="Sign out"
-                className="w-8 h-8 rounded-lg text-slate-400 hover:text-[#111318] hover:bg-slate-100 inline-flex items-center justify-center transition-colors cursor-pointer"
+                className="w-9 h-9 rounded-lg text-slate-400 hover:text-[#111318] hover:bg-slate-100 inline-flex items-center justify-center transition-colors cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
               </button>
@@ -765,17 +772,17 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Slide-Over History & Workspace Drawer */}
+      {/* Slide-Over History Drawer */}
       {isHistoryDrawerOpen && (
         <div className="fixed inset-0 z-40 flex md:left-[68px]">
-          <div className="w-80 max-w-[85vw] h-full bg-white border-r border-slate-200 shadow-xl flex flex-col">
+          <div className="w-80 max-w-[85vw] h-full bg-white border-r border-slate-200 shadow-xl flex flex-col pb-safe">
             <div className="flex items-center justify-between px-5 h-14 border-b border-slate-200/80 shrink-0">
               <h2 className="text-sm font-semibold text-[#111318]">Research History</h2>
               <div className="flex items-center gap-1">
                 <button
                   type="button"
                   onClick={handleCreateExplicitSession}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#E5482E] hover:bg-[#FFF3F0] rounded-lg cursor-pointer whitespace-nowrap"
+                  className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#E5482E] hover:bg-[#FFF3F0] rounded-lg cursor-pointer whitespace-nowrap"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   New
@@ -784,36 +791,11 @@ export default function App() {
                   type="button"
                   onClick={() => setIsHistoryDrawerOpen(false)}
                   aria-label="Close history"
-                  className="p-1.5 text-slate-400 hover:text-[#111318] rounded-lg cursor-pointer"
+                  className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center text-slate-400 hover:text-[#111318] rounded-lg cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
-            </div>
-
-            {/* Mobile Nav Links inside Drawer */}
-            <div className="grid grid-cols-2 gap-1.5 p-3 border-b border-slate-200/80 md:hidden">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveView(item.id);
-                      setIsHistoryDrawerOpen(false);
-                    }}
-                    className={`flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-xl cursor-pointer ${
-                      activeView === item.id
-                        ? 'bg-[#FFF3F0] text-[#E5482E]'
-                        : 'text-slate-600 hover:bg-slate-50'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
             </div>
 
             <div className="p-3 border-b border-slate-100">
@@ -824,7 +806,7 @@ export default function App() {
                   value={historySearch}
                   onChange={(e) => setHistorySearch(e.target.value)}
                   placeholder="Search saved sessions..."
-                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-[#111318]"
+                  className="w-full min-h-[38px] pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-[#111318]"
                 />
               </div>
             </div>
@@ -860,9 +842,7 @@ export default function App() {
                           {session.title}
                         </p>
                         <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                          {lastMsg
-                            ? lastMsg.content.slice(0, 72)
-                            : 'Empty session'}
+                          {lastMsg ? lastMsg.content.slice(0, 72) : 'Empty session'}
                         </p>
                         <p className="text-[10px] font-mono text-slate-400 tabular-nums mt-1">
                           {Math.floor(session.messages.length / 2)} exchanges
@@ -872,7 +852,7 @@ export default function App() {
                         type="button"
                         onClick={() => handleDeleteSession(session.id)}
                         aria-label="Delete session"
-                        className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-red-600 transition-opacity cursor-pointer"
+                        className="md:opacity-0 md:group-hover:opacity-100 p-1.5 text-slate-400 hover:text-red-600 transition-opacity cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -880,6 +860,23 @@ export default function App() {
                   );
                 })
               )}
+            </div>
+
+            <div className="px-3 py-2 border-t border-slate-100 md:hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveView('citations');
+                  setIsHistoryDrawerOpen(false);
+                }}
+                className="w-full min-h-[40px] flex items-center justify-between px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 rounded-xl cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Quote className="w-3.5 h-3.5 text-[#E5482E]" />
+                  Citation Vault (BibTeX)
+                </span>
+                <span className="font-mono text-slate-400 tabular-nums">{documents.length}</span>
+              </button>
             </div>
 
             <div className="px-4 py-3 border-t border-slate-200/80 flex items-center justify-between text-xs bg-slate-50/70">
@@ -896,7 +893,7 @@ export default function App() {
                     void handleSignOut();
                   }
                 }}
-                className="font-medium text-[#111318] hover:text-[#E5482E] whitespace-nowrap cursor-pointer"
+                className="min-h-[36px] px-2 font-medium text-[#111318] hover:text-[#E5482E] whitespace-nowrap cursor-pointer"
               >
                 {user?.isGuest ? 'Sign In' : 'Sign Out'}
               </button>
@@ -909,55 +906,47 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Canvas Area */}
-      <div className="flex-1 min-w-0 flex flex-col h-full">
-        {/* Contextual Top Bar — Shown on Sub-Views, Active Conversations, or Mobile */}
-        {(activeView !== 'explore' || isInConversation) ? (
-          <header className="h-14 px-5 lg:px-6 bg-white/90 backdrop-blur-xs border-b border-slate-200/80 flex items-center justify-between gap-4 shrink-0">
-            <div className="flex items-center gap-3 min-w-0">
+      {/* Main Content Column */}
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+        {/* Contextual Top Bar */}
+        {activeView !== 'explore' || isInConversation ? (
+          <header className="h-12 md:h-14 px-4 sm:px-6 bg-white/95 backdrop-blur-xs border-b border-slate-200/80 flex items-center justify-between gap-3 shrink-0">
+            <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm min-w-0">
               <button
                 type="button"
-                onClick={() => setIsHistoryDrawerOpen(true)}
-                aria-label="Open menu"
-                className="p-1.5 text-slate-600 hover:text-[#111318] rounded-lg md:hidden cursor-pointer"
+                onClick={handleStartFreshCanvas}
+                className="text-slate-400 hover:text-[#111318] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Menu className="w-5 h-5" />
+                <span className="hidden sm:inline">Smart Research</span>
+                <BrandMark className="w-5 h-5 sm:hidden" />
               </button>
-              <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm min-w-0">
-                <button
-                  type="button"
-                  onClick={handleStartFreshCanvas}
-                  className="text-slate-400 hover:text-[#111318] transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  Smart Research
-                </button>
-                <span className="text-slate-300" aria-hidden="true">
-                  /
-                </span>
-                <span className="font-semibold text-[#111318] truncate">{viewTitle}</span>
-              </nav>
-            </div>
+              <span className="text-slate-300 shrink-0" aria-hidden="true">
+                /
+              </span>
+              <span className="font-semibold text-[#111318] truncate">{viewTitle}</span>
+            </nav>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               {isInConversation && inspectorData.citations.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setIsSourcesOpen((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`min-h-[36px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
                     isSourcesOpen
                       ? 'bg-[#FFF3F0] border-[#F8C8BC] text-[#C8371E]'
                       : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
                   }`}
                 >
                   <BookOpen className="w-3.5 h-3.5" />
-                  Sources ({inspectorData.citations.length})
+                  <span>Sources ({inspectorData.citations.length})</span>
                 </button>
               )}
               {isInConversation && activeSession && activeSession.messages.length > 0 && (
                 <button
                   type="button"
                   onClick={handleExportCurrentSession}
-                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:border-slate-300 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                  aria-label="Export session markdown"
+                  className="hidden sm:inline-flex min-h-[36px] items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:border-slate-300 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
                   Export
@@ -966,46 +955,70 @@ export default function App() {
               <button
                 type="button"
                 onClick={isInConversation ? handleStartFreshCanvas : () => setIsUploadOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#111318] hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium text-white bg-[#111318] hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {isInConversation ? (
                   <>
                     <Plus className="w-3.5 h-3.5" />
-                    New Session
+                    <span className="hidden xs:inline">New</span>
+                    <span className="hidden sm:inline">Session</span>
                   </>
                 ) : (
                   <>
                     <Upload className="w-3.5 h-3.5" />
-                    Upload Paper
+                    <span>Upload</span>
+                    <span className="hidden sm:inline">Paper</span>
                   </>
                 )}
               </button>
             </div>
           </header>
         ) : (
-          /* Minimal Mobile Top Bar on Home Canvas */
-          <header className="h-14 px-4 flex items-center justify-between md:hidden shrink-0">
-            <button
-              type="button"
-              onClick={() => setIsHistoryDrawerOpen(true)}
-              aria-label="Open menu"
-              className="p-2 text-slate-600 hover:text-[#111318] rounded-xl cursor-pointer"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsUploadOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#111318] rounded-xl whitespace-nowrap cursor-pointer"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              Upload
-            </button>
+          /* Compact Mobile Header on Home Canvas */
+          <header className="h-12 px-4 flex items-center justify-between md:hidden shrink-0">
+            <div className="inline-flex items-center gap-2">
+              <BrandMark className="w-5 h-5" />
+              <span className="text-sm font-bold tracking-tight text-[#111318]">
+                Smart Research
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsUploadOpen(true)}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#111318] rounded-xl whitespace-nowrap cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Upload
+              </button>
+              <button
+                type="button"
+                onClick={() => (user?.isGuest ? setIsAuthOpen(true) : void handleSignOut())}
+                aria-label={user?.isGuest ? 'Sign in' : 'Sign out'}
+                className="w-9 h-9 rounded-full bg-white border border-slate-200 text-[#111318] inline-flex items-center justify-center cursor-pointer"
+              >
+                {user?.isGuest ? (
+                  <User className="w-4 h-4" />
+                ) : (
+                  <span className="text-[11px] font-semibold">{userInitials}</span>
+                )}
+              </button>
+            </div>
           </header>
         )}
 
         {/* View Content */}
-        {activeView === 'library' ? (
+        {activeView === 'discover' ? (
+          <DiscoverView
+            documents={documents}
+            onImported={handleDocumentUploaded}
+            onAskAboutDocument={(docId) => {
+              setScopedDocIds([docId]);
+              setActiveSessionId(null);
+              setActiveView('explore');
+            }}
+          />
+        ) : activeView === 'library' ? (
           <LibraryView
             documents={documents}
             isLoading={isInitializing}
@@ -1017,23 +1030,27 @@ export default function App() {
               setActiveView('explore');
             }}
           />
-        ) : activeView === 'compare' ? (
-          <CompareView documents={documents} onOpenUpload={() => setIsUploadOpen(true)} />
+        ) : activeView === 'studio' ? (
+          <IntelligenceStudioView
+            documents={documents}
+            onOpenUpload={() => setIsUploadOpen(true)}
+            onOpenDiscover={() => setActiveView('discover')}
+          />
         ) : activeView === 'citations' ? (
           <CitationVaultView documents={documents} onOpenUpload={() => setIsUploadOpen(true)} />
         ) : !isInConversation ? (
-          /* Home / Centered Scholarly Command Canvas (Inspired by Reference 1) */
-          <main className="flex-1 overflow-y-auto px-5 sm:px-8 py-8 flex flex-col items-center justify-center">
-            <div className="w-full max-w-[780px] space-y-6">
-              {/* Brand Wordmark & Time-Aware Greeting */}
-              <div className="space-y-2.5 px-1">
-                <div className="inline-flex items-center gap-2">
+          /* Home / Centered Scholarly Command Canvas (Centers cleanly without clipping on short screens) */
+          <main className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 flex flex-col">
+            <div className="w-full max-w-[780px] xl:max-w-[820px] mx-auto my-auto space-y-5 sm:space-y-6">
+              {/* Brand Wordmark (Desktop/Tablet) & Time-Aware Greeting */}
+              <div className="space-y-2 px-0.5 sm:px-1">
+                <div className="hidden md:inline-flex items-center gap-2">
                   <BrandMark className="w-5 h-5" />
                   <span className="text-sm font-bold tracking-tight text-[#111318]">
                     Smart Research
                   </span>
                 </div>
-                <h1 className="text-2xl sm:text-[32px] font-semibold text-[#111318] tracking-tight leading-[1.22] [text-wrap:balance]">
+                <h1 className="text-[clamp(1.45rem,3.4vw,2.1rem)] font-semibold text-[#111318] tracking-tight leading-[1.22] [text-wrap:balance]">
                   {getTimeGreeting()}, {greetingName}
                   <br />
                   <span className="text-[#111318]/90">What are we exploring today?</span>
@@ -1049,13 +1066,13 @@ export default function App() {
                 </div>
               )}
 
-              <p className="text-center text-xs text-slate-400">
+              <p className="text-center text-[11px] sm:text-xs text-slate-400 px-2">
                 Grounded strictly in your uploaded papers · Double-check critical claims against
                 cited page excerpts
               </p>
 
               {/* 3 Editorial Starter Cards */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-3.5 pt-1">
                 {STARTER_CARDS.map((card) => {
                   const Icon =
                     card.icon === 'summary'
@@ -1068,9 +1085,9 @@ export default function App() {
                       key={card.lead}
                       type="button"
                       onClick={() => void sendQuestion(card.prompt, card.mode)}
-                      className="text-left bg-white border border-slate-200/90 hover:border-slate-300 hover:shadow-[0_4px_16px_rgba(17,19,24,0.05)] rounded-2xl p-4 transition-all cursor-pointer flex flex-col gap-2.5"
+                      className="text-left bg-white border border-slate-200/90 hover:border-slate-300 hover:shadow-[0_4px_16px_rgba(17,19,24,0.05)] rounded-2xl p-4 transition-all cursor-pointer flex flex-col gap-2"
                     >
-                      <Icon className="w-4 h-4 text-[#E5482E]" />
+                      <Icon className="w-4 h-4 text-[#E5482E] shrink-0" />
                       <p className="text-xs leading-relaxed text-slate-500">
                         <strong className="font-semibold text-[#111318]">{card.lead}</strong>{' '}
                         {card.body}
@@ -1082,19 +1099,30 @@ export default function App() {
 
               {/* Subtle Library Callout when 0 papers indexed */}
               {!isInitializing && documents.length === 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 bg-white/90 border border-slate-200/80 rounded-2xl">
-                  <div className="text-xs text-slate-600">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 sm:px-5 py-3.5 bg-white/95 border border-slate-200/80 rounded-2xl">
+                  <div className="text-xs text-slate-600 leading-relaxed">
                     <span className="font-semibold text-[#111318]">Start your library:</span>{' '}
-                    Upload a PDF research paper or paste text to enable vector + BM25 search.
+                    Upload a PDF paper or import live arXiv preprints to unlock grounded RAG,
+                    Literature Matrices, and Gap Analysis.
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setIsUploadOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#111318] hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    Upload First Paper
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setActiveView('discover')}
+                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#111318] bg-white border border-slate-200 hover:border-slate-300 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Compass className="w-3.5 h-3.5 text-[#E5482E]" />
+                      Discover arXiv
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsUploadOpen(true)}
+                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#111318] hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      Upload PDF
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -1103,18 +1131,18 @@ export default function App() {
           /* Active Conversation + Collapsible Source Evidence Inspector */
           <div className="flex-1 min-h-0 flex">
             <div className="flex-1 min-w-0 flex flex-col">
-              <div className="flex-1 overflow-y-auto px-5 sm:px-8 py-6">
-                <div className="max-w-3xl mx-auto space-y-6">
+              <div className="flex-1 overflow-y-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6">
+                <div className="max-w-3xl mx-auto space-y-5 sm:space-y-6">
                   {displayedMessages.map((msg: ChatMessage) => (
                     <div key={msg.id}>
                       {msg.role === 'user' ? (
                         <div className="flex justify-end">
-                          <div className="max-w-[80%] px-4 py-3 text-[15px] leading-relaxed text-white bg-[#161920] rounded-2xl rounded-tr-sm shadow-xs">
+                          <div className="max-w-[88%] sm:max-w-[80%] px-4 py-3 text-sm sm:text-[15px] leading-relaxed text-white bg-[#161920] rounded-2xl rounded-tr-sm shadow-xs break-words">
                             {msg.content}
                           </div>
                         </div>
                       ) : (
-                        <article className="bg-white border border-slate-200/90 rounded-2xl p-5 sm:p-6 space-y-3 shadow-[0_2px_12px_rgba(17,19,24,0.03)]">
+                        <article className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-6 space-y-3 shadow-[0_2px_12px_rgba(17,19,24,0.03)]">
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 pb-2.5 border-b border-slate-100">
                             <span className="inline-flex items-center gap-2 font-semibold text-[#111318]">
                               <BrandMark className="w-4 h-4" />
@@ -1152,13 +1180,13 @@ export default function App() {
                   {streamingQuestion && (
                     <div className="space-y-5">
                       <div className="flex justify-end">
-                        <div className="max-w-[80%] px-4 py-3 text-[15px] leading-relaxed text-white bg-[#161920] rounded-2xl rounded-tr-sm">
+                        <div className="max-w-[88%] sm:max-w-[80%] px-4 py-3 text-sm sm:text-[15px] leading-relaxed text-white bg-[#161920] rounded-2xl rounded-tr-sm break-words">
                           {streamingQuestion}
                         </div>
                       </div>
 
-                      <div className="bg-white border border-slate-200/90 rounded-2xl p-5 sm:p-6 space-y-4 shadow-[0_2px_12px_rgba(17,19,24,0.03)]">
-                        <div className="flex items-center gap-3 text-xs text-slate-500">
+                      <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-6 space-y-4 shadow-[0_2px_12px_rgba(17,19,24,0.03)]">
+                        <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-500">
                           <ResearchOrb size="sm" />
                           <span className="font-medium text-[#111318]">
                             {streamingContent
@@ -1195,12 +1223,12 @@ export default function App() {
               </div>
 
               {/* Pinned Bottom Compact Command Box */}
-              <div className="px-5 sm:px-8 py-4 bg-gradient-to-t from-[#FCFCFD] via-[#FCFCFD] to-transparent shrink-0">
+              <div className="px-3 sm:px-6 lg:px-8 pt-2 pb-3 sm:py-4 pb-safe bg-gradient-to-t from-[#FCFCFD] via-[#FCFCFD] to-transparent shrink-0">
                 <div className="max-w-3xl mx-auto">{renderCommandComposer(true)}</div>
               </div>
             </div>
 
-            {/* Collapsible Source Inspector (Desktop Inline / Mobile Drawer) */}
+            {/* Collapsible Source Inspector (Desktop Inline / Mobile & Tablet Drawer) */}
             {isSourcesOpen && (
               <>
                 <div className="hidden lg:block w-[360px] xl:w-[400px] shrink-0 h-full">
@@ -1230,6 +1258,44 @@ export default function App() {
               </>
             )}
           </div>
+        )}
+
+        {/* Mobile Thumb-Zone Bottom Navigation Bar (Hidden during active chat so composer gets full thumb zone) */}
+        {!isInConversation && (
+          <nav
+            aria-label="Mobile navigation"
+            className="md:hidden shrink-0 bg-white/95 backdrop-blur-md border-t border-slate-200/80 pb-safe"
+          >
+            <div className="grid grid-cols-5 h-14 items-center">
+              {mobileNavItems.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeView === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveView(item.id)}
+                    className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+                      isActive ? 'text-[#E5482E]' : 'text-slate-500'
+                    }`}
+                  >
+                    <Icon className="w-[18px] h-[18px]" />
+                    <span className="text-[10px] font-medium tracking-tight">{item.label}</span>
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => setIsHistoryDrawerOpen(true)}
+                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+                  isHistoryDrawerOpen ? 'text-[#E5482E]' : 'text-slate-500'
+                }`}
+              >
+                <History className="w-[18px] h-[18px]" />
+                <span className="text-[10px] font-medium tracking-tight">History</span>
+              </button>
+            </div>
+          </nav>
         )}
       </div>
 

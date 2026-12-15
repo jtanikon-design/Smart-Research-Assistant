@@ -33,12 +33,23 @@ import {
   splitRawTextIntoPages,
 } from './src/server/rag.ts';
 import {
+  extractArxivMetadataFallbackText,
+  fetchArxivPaperPdfBuffer,
+  searchArxivPapers,
+} from './src/server/arxiv.ts';
+import {
+  analyzeCorpusConsensusAndGaps,
+  extractMatrixRowForDocument,
+  streamRelatedWorkOrReview,
+} from './src/server/intelligence.ts';
+import {
   appendSessionMessages,
   createUser,
   deleteDocumentAndChunks,
   deleteSession,
   findUserByEmail,
   getActiveStorageBackend,
+  getChunksForUser,
   getSessionById,
   listDocuments,
   listSessions,
@@ -47,6 +58,7 @@ import {
   saveSession,
 } from './src/server/store.ts';
 import type {
+  ArxivPaper,
   AuthUser,
   ChatMessage,
   DocumentChunk,
@@ -609,6 +621,256 @@ async function createApp() {
     } catch (error) {
       sendSseEvent(res, 'error', { error: formatErrorMessage(error) });
       res.end();
+    }
+  });
+
+  // --- Literature Extraction Matrix ---
+  app.post(
+    '/api/intelligence/matrix',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const documentIds = parseStringArray(req.body?.documentIds);
+        const rawColumns = parseStringArray(req.body?.columns);
+        const columns =
+          rawColumns.length > 0
+            ? rawColumns.slice(0, 8)
+            : ['Method / Model', 'Dataset', 'Primary Metric', 'Sample / Scale', 'Key Limitation'];
+
+        const userId = req.user!.id;
+        const allDocs = await listDocuments(userId);
+        const targetDocs =
+          documentIds.length > 0
+            ? allDocs.filter((d) => documentIds.includes(d.id))
+            : allDocs.slice(0, 6);
+
+        if (targetDocs.length === 0) {
+          res.status(400).json({ error: 'Upload or select at least 1 paper to extract a matrix.' });
+          return;
+        }
+
+        const limitedDocs = targetDocs.slice(0, 8);
+        const rows = [];
+        for (const doc of limitedDocs) {
+          const docChunks = await getChunksForUser(userId, [doc.id]);
+          const row = await extractMatrixRowForDocument({
+            doc,
+            chunks: docChunks,
+            columns,
+          });
+          rows.push(row);
+        }
+
+        res.status(200).json({
+          columns,
+          rows,
+          generatedAt: new Date().toISOString(),
+        });
+      } catch (error) {
+        res.status(500).json({ error: formatErrorMessage(error) });
+      }
+    }
+  );
+
+  // --- Consensus, Contradiction & Research Gap Detector ---
+  app.post(
+    '/api/intelligence/analysis',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const documentIds = parseStringArray(req.body?.documentIds);
+        const focusTopic =
+          typeof req.body?.focusTopic === 'string' ? req.body.focusTopic.trim().slice(0, 240) : '';
+
+        const userId = req.user!.id;
+        const allDocs = await listDocuments(userId);
+        const targetDocs =
+          documentIds.length > 0
+            ? allDocs.filter((d) => documentIds.includes(d.id))
+            : allDocs.slice(0, 6);
+
+        if (targetDocs.length < 2) {
+          res.status(400).json({
+            error: 'Select at least 2 indexed papers to detect consensus, contradictions, and gaps.',
+          });
+          return;
+        }
+
+        const analysisQuery =
+          focusTopic ||
+          'key empirical findings results limitations future work methodology trade-offs disagreements';
+
+        const { citations, metadata } = await retrieveRelevantChunks({
+          userId,
+          query: analysisQuery,
+          documentIds: targetDocs.map((d) => d.id),
+          mode: 'hybrid',
+          topK: Math.min(14, targetDocs.length * 4),
+          ensurePerDocument: true,
+        });
+
+        const analysis = await analyzeCorpusConsensusAndGaps({
+          docs: targetDocs,
+          citations,
+          focusTopic: focusTopic || undefined,
+        });
+
+        res.status(200).json({
+          ...analysis,
+          citations,
+          retrieval: metadata,
+        });
+      } catch (error) {
+        res.status(500).json({ error: formatErrorMessage(error) });
+      }
+    }
+  );
+
+  // --- Streaming Related Work Drafter & Peer Reviewer ---
+  app.post(
+    '/api/intelligence/review/stream',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const rawMode = typeof req.body?.mode === 'string' ? req.body.mode.trim() : 'related_work';
+      const mode: 'related_work' | 'peer_review' =
+        rawMode === 'peer_review' ? 'peer_review' : 'related_work';
+      const documentIds = parseStringArray(req.body?.documentIds);
+      const topicOrDraft =
+        typeof req.body?.topicOrDraft === 'string' ? req.body.topicOrDraft.trim().slice(0, 12000) : '';
+
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders();
+
+      try {
+        const userId = req.user!.id;
+        const allDocs = await listDocuments(userId);
+        const selectedDocs =
+          documentIds.length > 0
+            ? allDocs.filter((d) => documentIds.includes(d.id))
+            : allDocs.slice(0, 6);
+
+        if (selectedDocs.length === 0) {
+          sendSseEvent(res, 'error', {
+            error: 'Upload at least 1 paper to draft Related Work or run a Peer Review.',
+          });
+          res.end();
+          return;
+        }
+
+        const retrievalQuery =
+          topicOrDraft.slice(0, 400) ||
+          (mode === 'related_work'
+            ? 'related work methodology contributions baselines evaluation findings'
+            : 'methodology claims experiments baselines limitations results');
+
+        const { citations, metadata } = await retrieveRelevantChunks({
+          userId,
+          query: retrievalQuery,
+          documentIds: selectedDocs.map((d) => d.id),
+          mode: 'hybrid',
+          topK: Math.min(12, Math.max(6, selectedDocs.length * 3)),
+          ensurePerDocument: selectedDocs.length > 1,
+        });
+
+        sendSseEvent(res, 'sources', { citations, retrieval: metadata });
+
+        const content = await streamRelatedWorkOrReview({
+          mode,
+          docs: selectedDocs,
+          citations,
+          topicOrDraft,
+          onDelta: (delta) => sendSseEvent(res, 'delta', { text: delta }),
+        });
+
+        sendSseEvent(res, 'done', { content, citations, retrieval: metadata });
+        res.end();
+      } catch (error) {
+        sendSseEvent(res, 'error', { error: formatErrorMessage(error) });
+        res.end();
+      }
+    }
+  );
+
+  // --- Live arXiv Paper Discovery & One-Click Import ---
+  app.get('/api/discover/arxiv', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      if (q.length < 2) {
+        res.status(400).json({ error: 'Enter at least 2 characters to search arXiv.' });
+        return;
+      }
+      const papers = await searchArxivPapers(q, 8);
+      res.status(200).json({ papers });
+    } catch (error) {
+      res.status(502).json({ error: formatErrorMessage(error) });
+    }
+  });
+
+  app.post('/api/discover/import', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const raw = req.body?.paper as Partial<ArxivPaper> | undefined;
+      const arxivId = typeof raw?.arxivId === 'string' ? raw.arxivId.trim() : '';
+      const title = typeof raw?.title === 'string' ? raw.title.trim() : '';
+      const summary = typeof raw?.summary === 'string' ? raw.summary.trim() : '';
+      const authors = parseStringArray(raw?.authors);
+      const year = typeof raw?.year === 'string' ? raw.year.trim().slice(0, 4) : '';
+      const published = typeof raw?.published === 'string' ? raw.published.trim() : '';
+      const categories = parseStringArray(raw?.categories);
+
+      if (!arxivId || !title) {
+        res.status(400).json({ error: 'Valid arXiv paper metadata is required.' });
+        return;
+      }
+
+      const paper: ArxivPaper = {
+        arxivId,
+        title,
+        authors: authors.length > 0 ? authors : ['Unknown Author'],
+        year: year || String(new Date().getFullYear()),
+        published,
+        summary,
+        categories,
+        absUrl: `https://arxiv.org/abs/${arxivId}`,
+        pdfUrl: `https://arxiv.org/pdf/${arxivId}.pdf`,
+      };
+
+      const safeFilename = sanitizeFilename(`arxiv_${arxivId.replace('/', '_')}.pdf`);
+      let pages: { pageNumber: number; text: string }[] | null = null;
+
+      // Try full arXiv PDF extraction first; cleanly fall back to full abstract metadata if unavailable
+      const pdfBuffer = await fetchArxivPaperPdfBuffer(arxivId);
+      if (pdfBuffer) {
+        try {
+          pages = await extractPagesFromUpload({
+            buffer: pdfBuffer,
+            filename: safeFilename,
+            mimeType: 'application/pdf',
+          });
+        } catch {
+          pages = null;
+        }
+      }
+
+      if (!pages || pages.length === 0) {
+        pages = splitRawTextIntoPages(extractArxivMetadataFallbackText(paper));
+      }
+
+      const doc = await ingestDocumentPages({
+        userId: req.user!.id,
+        filename: safeFilename,
+        pages,
+        overrideTitle: paper.title,
+      });
+
+      res.status(201).json({
+        document: doc,
+        importedFullPdf: Boolean(pdfBuffer),
+      });
+    } catch (error) {
+      res.status(400).json({ error: formatErrorMessage(error) });
     }
   });
 

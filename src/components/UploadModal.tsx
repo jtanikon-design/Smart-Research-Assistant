@@ -88,13 +88,13 @@ export function UploadModal({ isOpen, onClose, onUploaded }: UploadModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#111318]/45 px-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#111318]/45 sm:px-4 p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="upload-modal-title"
     >
-      <div className="w-full max-w-xl bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200/80">
+      <div className="w-full max-w-xl max-h-[92dvh] flex flex-col bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl shadow-xl overflow-hidden pb-safe">
+        <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-slate-200/80 shrink-0">
           <h2 id="upload-modal-title" className="text-base font-semibold text-[#111318]">
             Add Research Paper
           </h2>
@@ -103,13 +103,13 @@ export function UploadModal({ isOpen, onClose, onUploaded }: UploadModalProps) {
             onClick={resetAndClose}
             disabled={isSubmitting}
             aria-label="Close dialog"
-            className="p-1.5 text-slate-500 hover:text-[#111318] rounded-lg transition-colors cursor-pointer disabled:opacity-40"
+            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center text-slate-500 hover:text-[#111318] rounded-lg transition-colors cursor-pointer disabled:opacity-40"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-5">
+        <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-5 overflow-y-auto">
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
             <button
               type="button"
