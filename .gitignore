@@ -4,14 +4,9 @@
 .env.*
 !.env.example
 
-# Python
-__pycache__/
-*.py[cod]
-*.pyo
-
-# Virtual environment
-venv/
-.venv/
+# Node.js
+node_modules/
+dist/
 
 # Uploaded documents
 uploads/*

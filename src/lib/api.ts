@@ -1,0 +1,305 @@
+import type {
+  AuthUser,
+  ChatMessage,
+  ResearchDocument,
+  ResearchSession,
+  ResearchTaskMode,
+  RetrievalMetadata,
+  RetrievalMode,
+  RetrievedCitation,
+  SystemStatusResponse,
+} from '../shared/types.ts';
+
+let authToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  authToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return authToken;
+}
+
+function authHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra ?? {}) };
+  if (authToken) {
+    headers.Authorization = `Bearer ${authToken}`;
+  }
+  return headers;
+}
+
+async function parseJsonResponse<T>(res: Response): Promise<T> {
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+export async function fetchHealth(): Promise<SystemStatusResponse> {
+  const res = await fetch('/api/health');
+  return parseJsonResponse<SystemStatusResponse>(res);
+}
+
+export async function initGuestSession(): Promise<{ token: string; user: AuthUser }> {
+  const res = await fetch('/api/auth/guest', { method: 'POST' });
+  const data = await parseJsonResponse<{ token: string; user: AuthUser }>(res);
+  setAuthToken(data.token);
+  return data;
+}
+
+export async function registerAccount(params: {
+  name: string;
+  email: string;
+  password: string;
+}): Promise<{ token: string; user: AuthUser }> {
+  const res = await fetch('/api/auth/register', {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(params),
+  });
+  const data = await parseJsonResponse<{ token: string; user: AuthUser }>(res);
+  setAuthToken(data.token);
+  return data;
+}
+
+export async function loginAccount(params: {
+  email: string;
+  password: string;
+}): Promise<{ token: string; user: AuthUser }> {
+  const res = await fetch('/api/auth/login', {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(params),
+  });
+  const data = await parseJsonResponse<{ token: string; user: AuthUser }>(res);
+  setAuthToken(data.token);
+  return data;
+}
+
+export async function fetchDocuments(): Promise<ResearchDocument[]> {
+  const res = await fetch('/api/documents', { headers: authHeaders() });
+  const data = await parseJsonResponse<{ documents: ResearchDocument[] }>(res);
+  return data.documents;
+}
+
+export async function uploadDocumentFile(file: File): Promise<ResearchDocument> {
+  const form = new FormData();
+  form.append('file', file);
+  const res = await fetch('/api/documents/upload', {
+    method: 'POST',
+    headers: authHeaders(),
+    body: form,
+  });
+  const data = await parseJsonResponse<{ document: ResearchDocument }>(res);
+  return data.document;
+}
+
+export async function ingestDocumentText(params: {
+  title: string;
+  content: string;
+}): Promise<ResearchDocument> {
+  const res = await fetch('/api/documents/text', {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(params),
+  });
+  const data = await parseJsonResponse<{ document: ResearchDocument }>(res);
+  return data.document;
+}
+
+export async function deleteDocument(id: string): Promise<void> {
+  const res = await fetch(`/api/documents/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(),
+  });
+  await parseJsonResponse<{ deleted: boolean }>(res);
+}
+
+export async function fetchSessions(): Promise<ResearchSession[]> {
+  const res = await fetch('/api/sessions', { headers: authHeaders() });
+  const data = await parseJsonResponse<{ sessions: ResearchSession[] }>(res);
+  return data.sessions;
+}
+
+export async function createSession(documentIds: string[]): Promise<ResearchSession> {
+  const res = await fetch('/api/sessions', {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ documentIds }),
+  });
+  const data = await parseJsonResponse<{ session: ResearchSession }>(res);
+  return data.session;
+}
+
+export async function deleteSession(id: string): Promise<void> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(),
+  });
+  await parseJsonResponse<{ deleted: boolean }>(res);
+}
+
+export async function exportSessionMarkdown(
+  id: string
+): Promise<{ markdown: string; filename: string }> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(id)}/export`, {
+    headers: authHeaders(),
+  });
+  return parseJsonResponse<{ markdown: string; filename: string }>(res);
+}
+
+async function consumeSseStream(
+  res: Response,
+  handlers: {
+    onEvent: (eventName: string, payload: Record<string, unknown>) => void;
+  }
+): Promise<void> {
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || `Stream failed (${res.status})`);
+  }
+  if (!res.body) {
+    throw new Error('Streaming response body is unavailable.');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const blocks = buffer.split('\n\n');
+    buffer = blocks.pop() ?? '';
+
+    for (const block of blocks) {
+      if (!block.trim()) continue;
+      let eventName = 'message';
+      const dataLines: string[] = [];
+
+      for (const line of block.split('\n')) {
+        if (line.startsWith('event:')) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trim());
+        }
+      }
+
+      if (dataLines.length > 0) {
+        const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+        handlers.onEvent(eventName, parsed);
+      }
+    }
+  }
+}
+
+export async function streamChatMessage(params: {
+  question: string;
+  sessionId?: string;
+  documentIds: string[];
+  mode: RetrievalMode;
+  taskMode?: ResearchTaskMode;
+  onSources: (data: {
+    sessionId: string;
+    citations: RetrievedCitation[];
+    retrieval: RetrievalMetadata;
+  }) => void;
+  onDelta: (delta: string) => void;
+  onDone: (data: { session: ResearchSession; assistantMessage: ChatMessage }) => void;
+  onError: (message: string) => void;
+}): Promise<void> {
+  const res = await fetch('/api/chat/stream', {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      question: params.question,
+      sessionId: params.sessionId,
+      documentIds: params.documentIds,
+      mode: params.mode,
+      taskMode: params.taskMode ?? 'search',
+    }),
+  });
+
+  await consumeSseStream(res, {
+    onEvent: (eventName, payload) => {
+      if (eventName === 'sources') {
+        params.onSources(
+          payload as {
+            sessionId: string;
+            citations: RetrievedCitation[];
+            retrieval: RetrievalMetadata;
+          }
+        );
+      } else if (eventName === 'delta') {
+        params.onDelta(String(payload.text ?? ''));
+      } else if (eventName === 'done') {
+        params.onDone(
+          payload as { session: ResearchSession; assistantMessage: ChatMessage }
+        );
+      } else if (eventName === 'error') {
+        params.onError(String(payload.error ?? 'Streaming error occurred.'));
+      }
+    },
+  });
+}
+
+export async function streamComparison(params: {
+  documentIds: string[];
+  criteria: string[];
+  focusQuestion: string;
+  onSources: (data: { citations: RetrievedCitation[]; retrieval: RetrievalMetadata }) => void;
+  onDelta: (delta: string) => void;
+  onDone: (data: {
+    content: string;
+    citations: RetrievedCitation[];
+    retrieval: RetrievalMetadata;
+  }) => void;
+  onError: (message: string) => void;
+}): Promise<void> {
+  const res = await fetch('/api/compare/stream', {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      documentIds: params.documentIds,
+      criteria: params.criteria,
+      focusQuestion: params.focusQuestion,
+    }),
+  });
+
+  await consumeSseStream(res, {
+    onEvent: (eventName, payload) => {
+      if (eventName === 'sources') {
+        params.onSources(
+          payload as { citations: RetrievedCitation[]; retrieval: RetrievalMetadata }
+        );
+      } else if (eventName === 'delta') {
+        params.onDelta(String(payload.text ?? ''));
+      } else if (eventName === 'done') {
+        params.onDone(
+          payload as {
+            content: string;
+            citations: RetrievedCitation[];
+            retrieval: RetrievalMetadata;
+          }
+        );
+      } else if (eventName === 'error') {
+        params.onError(String(payload.error ?? 'Comparison failed.'));
+      }
+    },
+  });
+}
+
+export function downloadTextFile(filename: string, content: string, mimeType = 'text/markdown') {
+  const blob = new Blob([content], { type: `${mimeType};charset=utf-8` });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
