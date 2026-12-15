@@ -1,0 +1,29 @@
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environment
+venv/
+.venv/
+
+# Uploaded documents
+uploads/*
+!uploads/.gitkeep
+
+# ChromaDB vector storage
+chroma_db/
+chroma_data/
+
+# IDE
+.vscode/
+
+# Operating system
+.DS_Store
+Thumbs.db
