@@ -1,4 +1,5 @@
-import { getDatabase, getMongoConnectionState } from '../database/mongodb.ts';
+import type { Db, Document } from 'mongodb';
+import { getDatabase, getMongoConnectionState, sanitizeMongoError } from '../database/mongodb.ts';
 import type {
   ChatMessage,
   DocumentChunk,
@@ -14,62 +15,48 @@ export interface StoredUserRecord {
   createdAt: string;
 }
 
-// In-memory mirror used automatically when MongoDB TCP is unreachable (e.g., preview sandbox)
-const memoryUsers = new Map<string, StoredUserRecord>();
-const memoryDocuments = new Map<string, ResearchDocument>();
-const memoryChunks = new Map<string, DocumentChunk>();
-const memorySessions = new Map<string, ResearchSession>();
-
 let indexesInitialized = false;
 
-function getActiveMongoDb() {
+function requireMongoDb(): Db {
   if (getMongoConnectionState() !== 'connected') {
-    return null;
+    throw new Error('MongoDB is not connected. Cannot perform database operations.');
   }
-  try {
-    const db = getDatabase();
-    if (!indexesInitialized) {
-      indexesInitialized = true;
-      void db
-        .collection('users')
-        .createIndex({ email: 1 }, { unique: true })
-        .catch(() => {});
-      void db
-        .collection('documents')
-        .createIndex({ userId: 1, createdAt: -1 })
-        .catch(() => {});
-      void db
-        .collection('chunks')
-        .createIndex({ userId: 1, documentId: 1 })
-        .catch(() => {});
-      void db
-        .collection('sessions')
-        .createIndex({ userId: 1, updatedAt: -1 })
-        .catch(() => {});
-    }
-    return db;
-  } catch {
-    return null;
-  }
+  return getDatabase();
 }
 
-export function getActiveStorageBackend(): 'mongodb' | 'memory-fallback' {
-  return getActiveMongoDb() ? 'mongodb' : 'memory-fallback';
+export async function ensureStoreIndexes(): Promise<void> {
+  if (indexesInitialized) {
+    return;
+  }
+  const db = requireMongoDb();
+  await Promise.all([
+    db.collection('users').createIndex({ email: 1 }, { unique: true }),
+    db.collection('documents').createIndex({ userId: 1, createdAt: -1 }),
+    db.collection('chunks').createIndex({ userId: 1, documentId: 1 }),
+    db.collection('sessions').createIndex({ userId: 1, updatedAt: -1 }),
+  ]);
+  indexesInitialized = true;
+}
+
+export function getActiveStorageBackend(): 'mongodb' | 'unavailable' {
+  if (getMongoConnectionState() !== 'connected') {
+    return 'unavailable';
+  }
+  try {
+    getDatabase();
+    return 'mongodb';
+  } catch {
+    return 'unavailable';
+  }
 }
 
 // --- Users ---
 
 export async function findUserByEmail(email: string): Promise<StoredUserRecord | null> {
   const normalized = email.trim().toLowerCase();
-  const db = getActiveMongoDb();
-  if (db) {
-    const doc = await db.collection<StoredUserRecord>('users').findOne({ email: normalized });
-    return doc ? { ...doc } : null;
-  }
-  for (const u of memoryUsers.values()) {
-    if (u.email === normalized) return u;
-  }
-  return null;
+  const db = requireMongoDb();
+  const doc = await db.collection<StoredUserRecord>('users').findOne({ email: normalized });
+  return doc ? { ...doc } : null;
 }
 
 export async function createUser(record: StoredUserRecord): Promise<StoredUserRecord> {
@@ -77,135 +64,317 @@ export async function createUser(record: StoredUserRecord): Promise<StoredUserRe
     ...record,
     email: record.email.trim().toLowerCase(),
   };
-  const db = getActiveMongoDb();
-  if (db) {
-    await db.collection<StoredUserRecord>('users').insertOne(normalizedRecord);
-    return normalizedRecord;
-  }
-  memoryUsers.set(normalizedRecord.id, normalizedRecord);
+  const db = requireMongoDb();
+  await db.collection<StoredUserRecord>('users').insertOne(normalizedRecord);
   return normalizedRecord;
 }
 
 // --- Documents ---
 
 export async function listDocuments(userId: string): Promise<ResearchDocument[]> {
-  const db = getActiveMongoDb();
-  if (db) {
-    return db
-      .collection<ResearchDocument>('documents')
-      .find({ userId })
-      .sort({ createdAt: -1 })
-      .toArray();
-  }
-  return Array.from(memoryDocuments.values())
-    .filter((d) => d.userId === userId)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const db = requireMongoDb();
+  return db
+    .collection<ResearchDocument>('documents')
+    .find({ userId })
+    .sort({ createdAt: -1 })
+    .toArray();
 }
 
 export async function getDocumentById(
   userId: string,
   documentId: string
 ): Promise<ResearchDocument | null> {
-  const db = getActiveMongoDb();
-  if (db) {
-    return db.collection<ResearchDocument>('documents').findOne({ userId, id: documentId });
+  const db = requireMongoDb();
+  return db.collection<ResearchDocument>('documents').findOne({ userId, id: documentId });
+}
+
+export interface DocumentPersistenceCollections {
+  documents: {
+    insertOne(doc: ResearchDocument): Promise<unknown>;
+    deleteOne(filter: { userId: string; id: string }): Promise<unknown>;
+  };
+  chunks: {
+    insertMany(chunks: DocumentChunk[]): Promise<unknown>;
+    deleteMany(filter: { userId: string; documentId: string }): Promise<unknown>;
+  };
+}
+
+export async function persistDocumentAndChunks(
+  collections: DocumentPersistenceCollections,
+  doc: ResearchDocument,
+  chunks: DocumentChunk[]
+): Promise<void> {
+  if (chunks.length === 0) {
+    throw new Error('Cannot save a document without extracted text chunks.');
   }
-  const doc = memoryDocuments.get(documentId);
-  return doc && doc.userId === userId ? doc : null;
+
+  try {
+    // Insert chunks before the document record so readers never observe an incomplete document.
+    await collections.chunks.insertMany(chunks);
+    await collections.documents.insertOne(doc);
+  } catch (error) {
+    await Promise.allSettled([
+      collections.documents.deleteOne({ userId: doc.userId, id: doc.id }),
+      collections.chunks.deleteMany({ userId: doc.userId, documentId: doc.id }),
+    ]);
+    throw error;
+  }
 }
 
 export async function saveDocumentWithChunks(
   doc: ResearchDocument,
   chunks: DocumentChunk[]
 ): Promise<void> {
-  const db = getActiveMongoDb();
-  if (db) {
-    await db.collection<ResearchDocument>('documents').insertOne(doc);
-    if (chunks.length > 0) {
-      await db.collection<DocumentChunk>('chunks').insertMany(chunks);
-    }
-    return;
+  const db = requireMongoDb();
+  await persistDocumentAndChunks(
+    {
+      documents: db.collection<ResearchDocument>('documents'),
+      chunks: db.collection<DocumentChunk>('chunks'),
+    },
+    doc,
+    chunks
+  );
+}
+
+export interface DocumentDeletionCollections {
+  documents: {
+    findOne(filter: { userId: string; id: string }): Promise<ResearchDocument | null>;
+    deleteOne(filter: { userId: string; id: string }): Promise<{ deletedCount: number }>;
+  };
+  chunks: {
+    deleteMany(filter: { userId: string; documentId: string }): Promise<unknown>;
+  };
+  sessions: {
+    updateMany(
+      filter: { userId: string; documentIds: string },
+      update: { $pull: { documentIds: string } }
+    ): Promise<unknown>;
+  };
+}
+
+export async function deleteDocumentFromCollections(
+  collections: DocumentDeletionCollections,
+  userId: string,
+  documentId: string
+): Promise<boolean> {
+  if (
+    typeof userId !== 'string' ||
+    userId.trim().length === 0 ||
+    typeof documentId !== 'string' ||
+    documentId.trim().length === 0
+  ) {
+    return false;
   }
-  memoryDocuments.set(doc.id, doc);
-  for (const chunk of chunks) {
-    memoryChunks.set(chunk.id, chunk);
+
+  const existing = await collections.documents.findOne({ userId, id: documentId });
+  if (!existing) {
+    return false;
   }
+
+  // Clean up session references and chunks before removing the document record so a partial
+  // failure does not leave a deleted document's stale references behind.
+  await collections.sessions.updateMany(
+    { userId, documentIds: documentId },
+    { $pull: { documentIds: documentId } }
+  );
+  await collections.chunks.deleteMany({ userId, documentId });
+  const result = await collections.documents.deleteOne({ userId, id: documentId });
+  return result.deletedCount > 0;
 }
 
 export async function deleteDocumentAndChunks(
   userId: string,
   documentId: string
 ): Promise<boolean> {
-  const db = getActiveMongoDb();
-  if (db) {
-    const result = await db
-      .collection<ResearchDocument>('documents')
-      .deleteOne({ userId, id: documentId });
-    await db.collection<DocumentChunk>('chunks').deleteMany({ userId, documentId });
-    return result.deletedCount > 0;
-  }
-  const existing = memoryDocuments.get(documentId);
-  if (!existing || existing.userId !== userId) return false;
-  memoryDocuments.delete(documentId);
-  for (const [key, chunk] of memoryChunks.entries()) {
-    if (chunk.userId === userId && chunk.documentId === documentId) {
-      memoryChunks.delete(key);
-    }
-  }
-  return true;
+  const db = requireMongoDb();
+  return deleteDocumentFromCollections(
+    {
+      documents: db.collection<ResearchDocument>('documents'),
+      chunks: db.collection<DocumentChunk>('chunks'),
+      sessions: db.collection<ResearchSession>('sessions'),
+    },
+    userId,
+    documentId
+  );
 }
 
 // --- Chunks & Atlas Vector Search ---
+
+export const MAX_KEYWORD_CANDIDATES = 60;
+const MAX_KEYWORD_TERMS = 12;
+const MAX_KEYWORD_TERM_LENGTH = 64;
+
+export type ChunkCandidate = Omit<DocumentChunk, 'embedding'> & {
+  embedding?: number[];
+};
+
+export type AtlasVectorSearchHit = ChunkCandidate & {
+  vectorScore: number;
+};
+
+export type AtlasVectorSearchStatus = 'ok' | 'not_configured' | 'error';
+
+export interface AtlasVectorSearchResult {
+  status: AtlasVectorSearchStatus;
+  hits: AtlasVectorSearchHit[];
+  reason?: string;
+}
+
+export function normalizeDocumentIds(documentIds?: string[]): string[] | null {
+  if (!Array.isArray(documentIds) || documentIds.length === 0) {
+    return null;
+  }
+  const unique = Array.from(
+    new Set(
+      documentIds
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0 && id.length <= 128)
+    )
+  );
+  return unique.length > 0 ? unique : null;
+}
+
+export function buildChunkScopeFilter(
+  userId: string,
+  documentIds?: string[]
+): Record<string, unknown> {
+  if (typeof userId !== 'string' || userId.trim().length === 0) {
+    throw new Error('A valid userId is required for chunk retrieval.');
+  }
+  const filter: Record<string, unknown> = { userId };
+  const filterIds = normalizeDocumentIds(documentIds);
+  if (filterIds) {
+    filter.documentId = { $in: filterIds };
+  }
+  return filter;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function buildKeywordCandidateFilter(params: {
+  userId: string;
+  terms: string[];
+  documentIds?: string[];
+}): Record<string, unknown> {
+  const filter = buildChunkScopeFilter(params.userId, params.documentIds);
+  const cleanTerms = Array.from(
+    new Set(
+      params.terms
+        .filter((t): t is string => typeof t === 'string')
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 2)
+        .map((t) => t.slice(0, MAX_KEYWORD_TERM_LENGTH))
+    )
+  ).slice(0, MAX_KEYWORD_TERMS);
+
+  if (cleanTerms.length > 0) {
+    const pattern = cleanTerms.map(escapeRegExp).join('|');
+    const regex = new RegExp(pattern, 'i');
+    filter.$or = [{ text: regex }, { documentTitle: regex }];
+  }
+
+  return filter;
+}
+
+export interface KeywordChunkCollection {
+  find(
+    filter: Record<string, unknown>,
+    options?: { projection?: Record<string, 0 | 1> }
+  ): {
+    limit(count: number): {
+      toArray(): Promise<ChunkCandidate[]>;
+    };
+  };
+}
+
+export async function queryKeywordCandidateChunks(
+  collection: KeywordChunkCollection,
+  params: {
+    userId: string;
+    terms: string[];
+    documentIds?: string[];
+    limit: number;
+  }
+): Promise<ChunkCandidate[]> {
+  const boundedLimit = Math.max(1, Math.min(Math.floor(params.limit), MAX_KEYWORD_CANDIDATES));
+  const filter = buildKeywordCandidateFilter({
+    userId: params.userId,
+    terms: params.terms,
+    documentIds: params.documentIds,
+  });
+
+  return collection
+    .find(filter, { projection: { embedding: 0 } })
+    .limit(boundedLimit)
+    .toArray();
+}
+
+export async function searchKeywordCandidateChunks(params: {
+  userId: string;
+  terms: string[];
+  documentIds?: string[];
+  limit: number;
+}): Promise<ChunkCandidate[]> {
+  const db = requireMongoDb();
+  return queryKeywordCandidateChunks(db.collection<DocumentChunk>('chunks'), params);
+}
 
 export async function getChunksForUser(
   userId: string,
   documentIds?: string[]
 ): Promise<DocumentChunk[]> {
-  const filterIds =
-    Array.isArray(documentIds) && documentIds.length > 0
-      ? documentIds.filter((id) => typeof id === 'string' && id.trim().length > 0)
-      : null;
-
-  const db = getActiveMongoDb();
-  if (db) {
-    const filter: Record<string, unknown> = { userId };
-    if (filterIds) {
-      filter.documentId = { $in: filterIds };
-    }
-    return db.collection<DocumentChunk>('chunks').find(filter).toArray();
-  }
-
-  return Array.from(memoryChunks.values()).filter(
-    (c) => c.userId === userId && (!filterIds || filterIds.includes(c.documentId))
-  );
+  const db = requireMongoDb();
+  const filter = buildChunkScopeFilter(userId, documentIds);
+  return db.collection<DocumentChunk>('chunks').find(filter).toArray();
 }
 
-export async function tryAtlasVectorSearch(params: {
-  userId: string;
-  queryEmbedding: number[];
-  documentIds?: string[];
-  limit: number;
-}): Promise<Array<DocumentChunk & { vectorScore: number }> | null> {
-  const indexName = process.env.MONGODB_VECTOR_INDEX?.trim();
-  const db = getActiveMongoDb();
-  if (!db || !indexName || params.queryEmbedding.length === 0) {
-    return null;
+export interface VectorSearchChunkCollection {
+  aggregate<T extends Document = Document>(pipeline: Record<string, unknown>[]): {
+    toArray(): Promise<T[]>;
+  };
+}
+
+export async function executeAtlasVectorSearch(
+  collection: VectorSearchChunkCollection,
+  params: {
+    indexName?: string;
+    userId: string;
+    queryEmbedding: number[];
+    documentIds?: string[];
+    limit: number;
+  }
+): Promise<AtlasVectorSearchResult> {
+  const indexName = params.indexName?.trim();
+  if (!indexName) {
+    return {
+      status: 'not_configured',
+      hits: [],
+      reason: 'MONGODB_VECTOR_INDEX is not configured.',
+    };
+  }
+  if (!Array.isArray(params.queryEmbedding) || params.queryEmbedding.length === 0) {
+    return {
+      status: 'not_configured',
+      hits: [],
+      reason: 'Query embedding is empty.',
+    };
   }
 
-  const filter: Record<string, unknown> = { userId: params.userId };
-  if (params.documentIds && params.documentIds.length > 0) {
-    filter.documentId = { $in: params.documentIds };
-  }
+  const boundedLimit = Math.max(1, Math.min(Math.floor(params.limit), 100));
+  const filter = buildChunkScopeFilter(params.userId, params.documentIds);
 
   try {
-    const pipeline = [
+    const pipeline: Record<string, unknown>[] = [
       {
         $vectorSearch: {
           index: indexName,
           path: 'embedding',
           queryVector: params.queryEmbedding,
-          numCandidates: Math.max(params.limit * 10, 50),
-          limit: params.limit,
+          numCandidates: Math.max(boundedLimit * 10, 50),
+          limit: boundedLimit,
           filter,
         },
       },
@@ -214,57 +383,248 @@ export async function tryAtlasVectorSearch(params: {
           vectorScore: { $meta: 'vectorSearchScore' },
         },
       },
+      {
+        $project: {
+          embedding: 0,
+        },
+      },
     ];
 
-    const results = await db
-      .collection<DocumentChunk>('chunks')
-      .aggregate<DocumentChunk & { vectorScore: number }>(pipeline)
+    const results = await collection
+      .aggregate<AtlasVectorSearchHit>(pipeline)
       .toArray();
-    return results;
-  } catch {
-    // Atlas vector index may not exist yet; gracefully fall back to in-app hybrid retrieval
-    return null;
+    return {
+      status: 'ok',
+      hits: results,
+    };
+  } catch (error) {
+    return {
+      status: 'error',
+      hits: [],
+      reason: sanitizeMongoError(error),
+    };
   }
+}
+
+export async function tryAtlasVectorSearch(params: {
+  userId: string;
+  queryEmbedding: number[];
+  documentIds?: string[];
+  limit: number;
+}): Promise<AtlasVectorSearchResult> {
+  const indexName = process.env.MONGODB_VECTOR_INDEX?.trim();
+  if (!indexName) {
+    return {
+      status: 'not_configured',
+      hits: [],
+      reason: 'MONGODB_VECTOR_INDEX is not configured.',
+    };
+  }
+  const db = requireMongoDb();
+  return executeAtlasVectorSearch(db.collection<DocumentChunk>('chunks'), {
+    indexName,
+    userId: params.userId,
+    queryEmbedding: params.queryEmbedding,
+    documentIds: params.documentIds,
+    limit: params.limit,
+  });
 }
 
 // --- Sessions ---
 
-export async function listSessions(userId: string): Promise<ResearchSession[]> {
-  const db = getActiveMongoDb();
-  if (db) {
-    return db
-      .collection<ResearchSession>('sessions')
-      .find({ userId })
-      .sort({ updatedAt: -1 })
-      .toArray();
+export interface SessionStoreCollection {
+  find(filter: { userId: string }): {
+    sort(sortSpec: Record<string, 1 | -1>): {
+      toArray(): Promise<ResearchSession[]>;
+    };
+  };
+  findOne(filter: { userId: string; id: string }): Promise<ResearchSession | null>;
+  replaceOne(
+    filter: { userId: string; id: string },
+    replacement: ResearchSession,
+    options?: { upsert?: boolean }
+  ): Promise<unknown>;
+  findOneAndUpdate(
+    filter: { userId: string; id: string },
+    update: Document[],
+    options: { returnDocument: 'after' }
+  ): Promise<ResearchSession | null>;
+  deleteOne(filter: { userId: string; id: string }): Promise<{ deletedCount: number }>;
+}
+
+function deduplicateMessagesById(messages: ChatMessage[]): ChatMessage[] {
+  const seen = new Set<string>();
+  const unique: ChatMessage[] = [];
+  for (const msg of messages) {
+    if (!msg || typeof msg.id !== 'string' || !msg.id.trim()) continue;
+    if (seen.has(msg.id)) continue;
+    seen.add(msg.id);
+    unique.push(msg);
   }
-  return Array.from(memorySessions.values())
-    .filter((s) => s.userId === userId)
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return unique;
+}
+
+export function buildAppendSessionMessagesPipeline(params: {
+  messagesToAppend: ChatMessage[];
+  documentIds: string[];
+  titleIfUntitled?: string;
+  updatedAt?: string;
+}): Document[] {
+  const uniqueMessages = deduplicateMessagesById(params.messagesToAppend);
+  const normalizedDocIds = normalizeDocumentIds(params.documentIds) ?? [];
+  const cleanTitle =
+    typeof params.titleIfUntitled === 'string' && params.titleIfUntitled.trim().length > 0
+      ? params.titleIfUntitled.trim().slice(0, 120)
+      : undefined;
+  const now = params.updatedAt ?? new Date().toISOString();
+
+  const setStage: Record<string, unknown> = {
+    documentIds: {
+      $concatArrays: [
+        { $ifNull: ['$documentIds', []] },
+        {
+          $filter: {
+            input: { $literal: normalizedDocIds },
+            as: 'incomingDocId',
+            cond: {
+              $not: {
+                $in: ['$$incomingDocId', { $ifNull: ['$documentIds', []] }],
+              },
+            },
+          },
+        },
+      ],
+    },
+    updatedAt: {
+      $cond: {
+        if: { $gt: [{ $literal: now }, { $ifNull: ['$updatedAt', ''] }] },
+        then: { $literal: now },
+        else: '$updatedAt',
+      },
+    },
+    messages: {
+      $concatArrays: [
+        { $ifNull: ['$messages', []] },
+        {
+          $filter: {
+            input: { $literal: uniqueMessages },
+            as: 'incoming',
+            cond: {
+              $not: {
+                $in: [
+                  '$$incoming.id',
+                  {
+                    $map: {
+                      input: { $ifNull: ['$messages', []] },
+                      as: 'existing',
+                      in: '$$existing.id',
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      ],
+    },
+  };
+
+  if (cleanTitle) {
+    setStage.title = {
+      $cond: {
+        if: { $eq: ['$title', 'New Research Session'] },
+        then: { $literal: cleanTitle },
+        else: '$title',
+      },
+    };
+  }
+
+  return [{ $set: setStage }];
+}
+
+export async function listSessionsInCollection(
+  collection: SessionStoreCollection,
+  userId: string
+): Promise<ResearchSession[]> {
+  if (typeof userId !== 'string' || userId.trim().length === 0) {
+    throw new Error('A valid userId is required.');
+  }
+  return collection.find({ userId }).sort({ updatedAt: -1 }).toArray();
+}
+
+export async function getSessionByIdInCollection(
+  collection: SessionStoreCollection,
+  userId: string,
+  sessionId: string
+): Promise<ResearchSession | null> {
+  if (!userId || !sessionId) return null;
+  return collection.findOne({ userId, id: sessionId });
+}
+
+export async function saveSessionInCollection(
+  collection: SessionStoreCollection,
+  session: ResearchSession
+): Promise<ResearchSession> {
+  await collection.replaceOne({ userId: session.userId, id: session.id }, session, {
+    upsert: true,
+  });
+  return session;
+}
+
+export async function appendSessionMessagesInCollection(
+  collection: SessionStoreCollection,
+  userId: string,
+  sessionId: string,
+  messagesToAppend: ChatMessage[],
+  documentIds: string[],
+  titleIfUntitled?: string
+): Promise<ResearchSession | null> {
+  if (
+    typeof userId !== 'string' ||
+    userId.trim().length === 0 ||
+    typeof sessionId !== 'string' ||
+    sessionId.trim().length === 0
+  ) {
+    return null;
+  }
+
+  const pipeline = buildAppendSessionMessagesPipeline({
+    messagesToAppend,
+    documentIds,
+    titleIfUntitled,
+  });
+
+  return collection.findOneAndUpdate({ userId, id: sessionId }, pipeline, {
+    returnDocument: 'after',
+  });
+}
+
+export async function deleteSessionInCollection(
+  collection: SessionStoreCollection,
+  userId: string,
+  sessionId: string
+): Promise<boolean> {
+  if (!userId || !sessionId) return false;
+  const res = await collection.deleteOne({ userId, id: sessionId });
+  return res.deletedCount > 0;
+}
+
+export async function listSessions(userId: string): Promise<ResearchSession[]> {
+  const db = requireMongoDb();
+  return listSessionsInCollection(db.collection<ResearchSession>('sessions'), userId);
 }
 
 export async function getSessionById(
   userId: string,
   sessionId: string
 ): Promise<ResearchSession | null> {
-  const db = getActiveMongoDb();
-  if (db) {
-    return db.collection<ResearchSession>('sessions').findOne({ userId, id: sessionId });
-  }
-  const session = memorySessions.get(sessionId);
-  return session && session.userId === userId ? session : null;
+  const db = requireMongoDb();
+  return getSessionByIdInCollection(db.collection<ResearchSession>('sessions'), userId, sessionId);
 }
 
 export async function saveSession(session: ResearchSession): Promise<ResearchSession> {
-  const db = getActiveMongoDb();
-  if (db) {
-    await db
-      .collection<ResearchSession>('sessions')
-      .replaceOne({ userId: session.userId, id: session.id }, session, { upsert: true });
-    return session;
-  }
-  memorySessions.set(session.id, session);
-  return session;
+  const db = requireMongoDb();
+  return saveSessionInCollection(db.collection<ResearchSession>('sessions'), session);
 }
 
 export async function appendSessionMessages(
@@ -272,37 +632,22 @@ export async function appendSessionMessages(
   sessionId: string,
   messagesToAppend: ChatMessage[],
   documentIds: string[],
-  titleIfUntitiled?: string
+  titleIfUntitled?: string
 ): Promise<ResearchSession | null> {
-  const existing = await getSessionById(userId, sessionId);
-  if (!existing) return null;
-
-  const updated: ResearchSession = {
-    ...existing,
-    title:
-      existing.title === 'New Research Session' && titleIfUntitiled
-        ? titleIfUntitiled
-        : existing.title,
+  const db = requireMongoDb();
+  return appendSessionMessagesInCollection(
+    db.collection<ResearchSession>('sessions'),
+    userId,
+    sessionId,
+    messagesToAppend,
     documentIds,
-    messages: [...existing.messages, ...messagesToAppend],
-    updatedAt: new Date().toISOString(),
-  };
-
-  return saveSession(updated);
+    titleIfUntitled
+  );
 }
 
 export async function deleteSession(userId: string, sessionId: string): Promise<boolean> {
-  const db = getActiveMongoDb();
-  if (db) {
-    const res = await db
-      .collection<ResearchSession>('sessions')
-      .deleteOne({ userId, id: sessionId });
-    return res.deletedCount > 0;
-  }
-  const existing = memorySessions.get(sessionId);
-  if (!existing || existing.userId !== userId) return false;
-  memorySessions.delete(sessionId);
-  return true;
+  const db = requireMongoDb();
+  return deleteSessionInCollection(db.collection<ResearchSession>('sessions'), userId, sessionId);
 }
 
 // --- Guest to Authenticated Account Migration ---
@@ -313,29 +658,16 @@ export async function migrateGuestWorkspace(
 ): Promise<void> {
   if (!guestUserId || !targetUserId || guestUserId === targetUserId) return;
 
-  const db = getActiveMongoDb();
-  if (db) {
-    await Promise.all([
-      db
-        .collection('documents')
-        .updateMany({ userId: guestUserId }, { $set: { userId: targetUserId } }),
-      db
-        .collection('chunks')
-        .updateMany({ userId: guestUserId }, { $set: { userId: targetUserId } }),
-      db
-        .collection('sessions')
-        .updateMany({ userId: guestUserId }, { $set: { userId: targetUserId } }),
-    ]);
-    return;
-  }
-
-  for (const doc of memoryDocuments.values()) {
-    if (doc.userId === guestUserId) doc.userId = targetUserId;
-  }
-  for (const chunk of memoryChunks.values()) {
-    if (chunk.userId === guestUserId) chunk.userId = targetUserId;
-  }
-  for (const session of memorySessions.values()) {
-    if (session.userId === guestUserId) session.userId = targetUserId;
-  }
+  const db = requireMongoDb();
+  await Promise.all([
+    db
+      .collection('documents')
+      .updateMany({ userId: guestUserId }, { $set: { userId: targetUserId } }),
+    db
+      .collection('chunks')
+      .updateMany({ userId: guestUserId }, { $set: { userId: targetUserId } }),
+    db
+      .collection('sessions')
+      .updateMany({ userId: guestUserId }, { $set: { userId: targetUserId } }),
+  ]);
 }

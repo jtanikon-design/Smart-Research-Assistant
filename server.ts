@@ -7,28 +7,31 @@ import { BASE_DIR, config } from './src/config.ts';
 import {
   closeMongodbConnection,
   connectToMongodb,
+  getLastMongoError,
   getMongoConnectionState,
   pingMongo,
+  sanitizeMongoError,
 } from './src/database/mongodb.ts';
 import {
-  extractBearerUser,
+  AUTH_RATE_LIMITS,
+  clearAuthCookie,
+  createAuthRateLimiter,
+  enforceCookieAuthCsrf,
+  extractAuthenticatedUser,
   hashPassword,
   requireAuth,
+  setAuthCookie,
   signAuthToken,
+  validatePassword,
   verifyPassword,
   type AuthenticatedRequest,
 } from './src/server/auth.ts';
+import { streamGroundedAnswer, streamPaperComparison } from './src/server/gemini.ts';
 import {
-  embedTexts,
-  extractStructuredPaperSummary,
-  streamGroundedAnswer,
-  streamPaperComparison,
-} from './src/server/gemini.ts';
-import {
-  buildBibtexEntry,
-  buildOverlappingChunks,
+  DocumentTooLargeError,
   extractPagesFromUpload,
   formatSessionAsMarkdown,
+  ingestDocumentPages,
   retrieveRelevantChunks,
   splitRawTextIntoPages,
 } from './src/server/rag.ts';
@@ -47,6 +50,7 @@ import {
   createUser,
   deleteDocumentAndChunks,
   deleteSession,
+  ensureStoreIndexes,
   findUserByEmail,
   getActiveStorageBackend,
   getChunksForUser,
@@ -54,15 +58,12 @@ import {
   listDocuments,
   listSessions,
   migrateGuestWorkspace,
-  saveDocumentWithChunks,
   saveSession,
 } from './src/server/store.ts';
 import type {
   ArxivPaper,
   AuthUser,
   ChatMessage,
-  DocumentChunk,
-  ResearchDocument,
   ResearchSession,
   ResearchTaskMode,
   RetrievalMode,
@@ -102,6 +103,21 @@ function sendSseEvent(res: Response, event: string, data: unknown): void {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
+function isMongoFailure(error: unknown): boolean {
+  const raw = error instanceof Error ? error.message : '';
+  return (
+    (error instanceof Error && error.name.startsWith('Mongo')) ||
+    raw.includes('MongoDB is not connected') ||
+    /mongodb(\+srv)?:\/\//i.test(raw)
+  );
+}
+
+function getDocumentIngestErrorStatus(error: unknown): number {
+  if (error instanceof DocumentTooLargeError) return 413;
+  if (isMongoFailure(error)) return 503;
+  return 400;
+}
+
 function formatErrorMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : 'An unexpected error occurred.';
   if (raw.includes('API_KEY_INVALID') || raw.includes('PERMISSION_DENIED')) {
@@ -110,33 +126,97 @@ function formatErrorMessage(error: unknown): string {
   if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
     return 'Gemini API rate limit or quota exceeded. Please try again shortly or check Settings > Secrets.';
   }
+  if (isMongoFailure(error)) {
+    return 'Database is currently unavailable.';
+  }
   return raw;
 }
 
 async function createApp() {
   const app = express();
+  app.set('trust proxy', 1);
 
   app.use(express.json({ limit: '5mb' }));
 
   // --- Health ---
-  app.get('/api/health', async (_req: Request, res: Response) => {
-    const isConnected = await pingMongo();
-    const databaseStatus = isConnected ? 'connected' : getMongoConnectionState();
+  app.get('/api/health', async (req: Request, res: Response) => {
+    let isConnected = await pingMongo();
+    if (!isConnected && req.query.retry === '1') {
+      try {
+        await connectToMongodb();
+        await ensureStoreIndexes();
+        isConnected = await pingMongo();
+      } catch {
+        isConnected = false;
+      }
+    }
 
-    res.status(200).json({
-      status: 'success',
-      message: 'Smart Research Assistant API is running',
+    const databaseStatus = isConnected ? 'connected' : getMongoConnectionState();
+    const activeBackend = isConnected ? getActiveStorageBackend() : 'unavailable';
+    const reason = isConnected ? undefined : getLastMongoError() ?? undefined;
+
+    res.status(isConnected ? 200 : 503).json({
+      status: isConnected ? 'success' : 'error',
+      message: isConnected
+        ? 'Smart Research Assistant API is running'
+        : 'Smart Research Assistant API is running, but MongoDB is unavailable',
       database: {
         provider: 'mongodb',
         name: config.databaseName,
         status: databaseStatus,
-        activeBackend: getActiveStorageBackend(),
+        activeBackend,
+        ...(reason ? { reason } : {}),
       },
     });
   });
 
+  // Rate limit authentication endpoints before DB checks or password hashing.
+  const guestRateLimiter = createAuthRateLimiter(AUTH_RATE_LIMITS.guest);
+  const registerRateLimiter = createAuthRateLimiter(AUTH_RATE_LIMITS.register);
+  const loginRateLimiter = createAuthRateLimiter(AUTH_RATE_LIMITS.login);
+
+  app.post('/api/auth/guest', guestRateLimiter);
+  app.post('/api/auth/register', registerRateLimiter);
+  app.post('/api/auth/login', loginRateLimiter);
+
+  // Block all database-backed API routes with 503 when MongoDB is not connected (no in-memory fallback)
+  const NON_DB_API_PATHS = new Set([
+    '/health',
+    '/auth/guest',
+    '/auth/me',
+    '/auth/logout',
+    '/discover/arxiv',
+  ]);
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    if (NON_DB_API_PATHS.has(req.path) || getActiveStorageBackend() === 'mongodb') {
+      next();
+      return;
+    }
+    const state = getMongoConnectionState();
+    const reason = getLastMongoError();
+    res.status(503).json({
+      error:
+        state === 'not_configured'
+          ? 'MongoDB is not configured. Set MONGODB_URI in Settings > Secrets and restart the server.'
+          : reason ||
+            'MongoDB is currently unavailable. Please verify your MongoDB Atlas connection and IP allowlist.',
+    });
+  });
+
   // --- Auth Routes ---
-  app.post('/api/auth/guest', (_req: Request, res: Response) => {
+  app.post('/api/auth/guest', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!enforceCookieAuthCsrf(req, res)) {
+      return;
+    }
+
+    const forceNew = req.body?.forceNew === true;
+    const existingAuth = forceNew ? null : extractAuthenticatedUser(req);
+    if (existingAuth) {
+      res.status(200).json({ user: existingAuth.user });
+      return;
+    }
+
     const guestUser: AuthUser = {
       id: `guest_${crypto.randomUUID()}`,
       email: 'guest@workspace.local',
@@ -144,10 +224,24 @@ async function createApp() {
       isGuest: true,
     };
     const token = signAuthToken(guestUser);
+    setAuthCookie(req, res, token);
     res.status(200).json({ token, user: guestUser });
   });
 
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!enforceCookieAuthCsrf(req, res)) {
+      return;
+    }
+    clearAuthCookie(req, res);
+    res.status(200).json({ ok: true });
+  });
+
   app.post('/api/auth/register', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!enforceCookieAuthCsrf(req, res)) {
+      return;
+    }
     try {
       const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
       const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
@@ -157,8 +251,9 @@ async function createApp() {
         res.status(400).json({ error: 'Please enter a valid email address.' });
         return;
       }
-      if (password.length < 8) {
-        res.status(400).json({ error: 'Password must be at least 8 characters long.' });
+      const passwordError = validatePassword(password, { requireMinLength: true });
+      if (passwordError) {
+        res.status(400).json({ error: passwordError });
         return;
       }
 
@@ -170,21 +265,23 @@ async function createApp() {
 
       const userId = `usr_${crypto.randomUUID()}`;
       const displayName = name || email.split('@')[0];
+      const passwordHash = await hashPassword(password);
       await createUser({
         id: userId,
         email,
         name: displayName,
-        passwordHash: hashPassword(password),
+        passwordHash,
         createdAt: new Date().toISOString(),
       });
 
-      const currentGuest = extractBearerUser(req);
+      const currentGuest = extractAuthenticatedUser(req)?.user ?? null;
       if (currentGuest?.isGuest) {
         await migrateGuestWorkspace(currentGuest.id, userId);
       }
 
       const user: AuthUser = { id: userId, email, name: displayName, isGuest: false };
       const token = signAuthToken(user);
+      setAuthCookie(req, res, token);
       res.status(201).json({ token, user });
     } catch (error) {
       res.status(500).json({ error: formatErrorMessage(error) });
@@ -192,6 +289,10 @@ async function createApp() {
   });
 
   app.post('/api/auth/login', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!enforceCookieAuthCsrf(req, res)) {
+      return;
+    }
     try {
       const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -200,14 +301,19 @@ async function createApp() {
         res.status(400).json({ error: 'Email and password are required.' });
         return;
       }
+      const passwordError = validatePassword(password, { requireMinLength: false });
+      if (passwordError) {
+        res.status(400).json({ error: passwordError });
+        return;
+      }
 
       const stored = await findUserByEmail(email);
-      if (!stored || !verifyPassword(password, stored.passwordHash)) {
+      if (!stored || !(await verifyPassword(password, stored.passwordHash))) {
         res.status(401).json({ error: 'Invalid email or password.' });
         return;
       }
 
-      const currentGuest = extractBearerUser(req);
+      const currentGuest = extractAuthenticatedUser(req)?.user ?? null;
       if (currentGuest?.isGuest) {
         await migrateGuestWorkspace(currentGuest.id, stored.id);
       }
@@ -219,6 +325,7 @@ async function createApp() {
         isGuest: false,
       };
       const token = signAuthToken(user);
+      setAuthCookie(req, res, token);
       res.status(200).json({ token, user });
     } catch (error) {
       res.status(500).json({ error: formatErrorMessage(error) });
@@ -226,6 +333,7 @@ async function createApp() {
   });
 
   app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.status(200).json({ user: req.user });
   });
 
@@ -238,60 +346,6 @@ async function createApp() {
       res.status(500).json({ error: formatErrorMessage(error) });
     }
   });
-
-  async function ingestDocumentPages(params: {
-    userId: string;
-    filename: string;
-    pages: { pageNumber: number; text: string }[];
-    overrideTitle?: string;
-  }): Promise<ResearchDocument> {
-    const documentId = `doc_${crypto.randomUUID()}`;
-    const combinedText = params.pages.map((p) => p.text).join('\n\n');
-    const wordCount = combinedText.split(/\s+/).filter(Boolean).length;
-
-    const extracted = await extractStructuredPaperSummary(combinedText, params.filename);
-    const title = params.overrideTitle?.trim() || extracted.title;
-
-    const rawChunks = buildOverlappingChunks({
-      pages: params.pages,
-      documentId,
-      userId: params.userId,
-      documentTitle: title,
-      filename: params.filename,
-    });
-
-    const vectors = await embedTexts(rawChunks.map((c) => c.text));
-    const chunks: DocumentChunk[] = rawChunks.map((chunk, i) => ({
-      ...chunk,
-      embedding: vectors[i] ?? [],
-    }));
-
-    const bibtex = buildBibtexEntry({
-      title,
-      authors: extracted.authors,
-      year: extracted.year,
-      filename: params.filename,
-    });
-
-    const doc: ResearchDocument = {
-      id: documentId,
-      userId: params.userId,
-      filename: params.filename,
-      title,
-      authors: extracted.authors,
-      year: extracted.year,
-      pageCount: params.pages.length,
-      wordCount,
-      chunkCount: chunks.length,
-      status: 'indexed',
-      summary: extracted.summary,
-      bibtex,
-      createdAt: new Date().toISOString(),
-    };
-
-    await saveDocumentWithChunks(doc, chunks);
-    return doc;
-  }
 
   app.post(
     '/api/documents/upload',
@@ -318,7 +372,7 @@ async function createApp() {
 
         res.status(201).json({ document: doc });
       } catch (error) {
-        res.status(400).json({ error: formatErrorMessage(error) });
+        res.status(getDocumentIngestErrorStatus(error)).json({ error: formatErrorMessage(error) });
       }
     }
   );
@@ -352,7 +406,7 @@ async function createApp() {
 
       res.status(201).json({ document: doc });
     } catch (error) {
-      res.status(400).json({ error: formatErrorMessage(error) });
+      res.status(getDocumentIngestErrorStatus(error)).json({ error: formatErrorMessage(error) });
     }
   });
 
@@ -541,6 +595,14 @@ async function createApp() {
         documentIds,
         question.slice(0, 68)
       );
+
+      if (!updatedSession) {
+        sendSseEvent(res, 'error', {
+          error: 'Could not save messages because the research session no longer exists.',
+        });
+        res.end();
+        return;
+      }
 
       sendSseEvent(res, 'done', {
         session: updatedSession,
@@ -870,7 +932,7 @@ async function createApp() {
         importedFullPdf: Boolean(pdfBuffer),
       });
     } catch (error) {
-      res.status(400).json({ error: formatErrorMessage(error) });
+      res.status(getDocumentIngestErrorStatus(error)).json({ error: formatErrorMessage(error) });
     }
   });
 
@@ -910,20 +972,61 @@ async function createApp() {
   return app;
 }
 
-const app = await createApp();
+async function startServer(): Promise<void> {
+  const isProduction = process.env.NODE_ENV === 'production';
 
-const server = app.listen(config.port, config.host, () => {
-  console.log(`Smart Research Assistant listening on http://${config.host}:${config.port}`);
+  try {
+    await connectToMongodb();
+    await ensureStoreIndexes();
+  } catch (error) {
+    const safeError = sanitizeMongoError(error);
+    if (isProduction) {
+      console.error(`Startup aborted: MongoDB connection failed (${safeError}).`);
+      process.exit(1);
+    }
+    console.warn(
+      `MongoDB not connected yet (${safeError}). Dev server running with database routes returning 503 (no in-memory fallback).`
+    );
+  }
 
-  connectToMongodb().catch(() => {
-    // Error is already sanitized and logged in connectToMongodb()
+  const app = await createApp();
+
+  const server = app.listen(config.port, config.host, () => {
+    console.log(`Smart Research Assistant listening on http://${config.host}:${config.port}`);
   });
-});
 
-async function shutdown() {
-  await closeMongodbConnection().catch(() => {});
-  server.close(() => process.exit(0));
+  let isShuttingDown = false;
+  async function shutdown(signal: string): Promise<void> {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    console.log(`Received ${signal}. Closing server and MongoDB connection...`);
+
+    const forceExitTimer = setTimeout(() => {
+      process.exit(1);
+    }, 10_000);
+    forceExitTimer.unref();
+
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeIdleConnections?.();
+    });
+
+    try {
+      await closeMongodbConnection();
+    } catch (error) {
+      console.error(`Error closing MongoDB connection: ${sanitizeMongoError(error)}`);
+    }
+
+    clearTimeout(forceExitTimer);
+    process.exit(0);
+  }
+
+  process.on('SIGINT', () => {
+    void shutdown('SIGINT');
+  });
+  process.on('SIGTERM', () => {
+    void shutdown('SIGTERM');
+  });
 }
 
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+void startServer();

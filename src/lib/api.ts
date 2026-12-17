@@ -14,6 +14,7 @@ import type {
 } from '../shared/types.ts';
 
 let authToken: string | null = null;
+let activeBootstrapPromise: Promise<AuthUser> | null = null;
 
 export function setAuthToken(token: string | null): void {
   authToken = token;
@@ -24,7 +25,10 @@ export function getAuthToken(): string | null {
 }
 
 function authHeaders(extra?: Record<string, string>): Record<string, string> {
-  const headers: Record<string, string> = { ...(extra ?? {}) };
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+    ...(extra ?? {}),
+  };
   if (authToken) {
     headers.Authorization = `Bearer ${authToken}`;
   }
@@ -39,16 +43,72 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
   return data;
 }
 
-export async function fetchHealth(): Promise<SystemStatusResponse> {
-  const res = await fetch('/api/health');
-  return parseJsonResponse<SystemStatusResponse>(res);
+export async function fetchHealth(retry = false): Promise<SystemStatusResponse> {
+  const res = await fetch(retry ? '/api/health?retry=1' : '/api/health', {
+    credentials: 'same-origin',
+  });
+  const data = (await res.json().catch(() => null)) as SystemStatusResponse | null;
+  if (data && data.database) {
+    return data;
+  }
+  throw new Error(`Health check failed (${res.status})`);
 }
 
-export async function initGuestSession(): Promise<{ token: string; user: AuthUser }> {
-  const res = await fetch('/api/auth/guest', { method: 'POST' });
-  const data = await parseJsonResponse<{ token: string; user: AuthUser }>(res);
-  setAuthToken(data.token);
+export async function fetchCurrentUser(): Promise<AuthUser | null> {
+  const res = await fetch('/api/auth/me', {
+    credentials: 'same-origin',
+    headers: authHeaders(),
+  });
+  if (res.status === 401) {
+    return null;
+  }
+  const data = await parseJsonResponse<{ user: AuthUser }>(res);
+  return data.user;
+}
+
+export async function initGuestSession(options?: {
+  forceNew?: boolean;
+}): Promise<{ token?: string; user: AuthUser }> {
+  const res = await fetch('/api/auth/guest', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(options?.forceNew ? { forceNew: true } : {}),
+  });
+  const data = await parseJsonResponse<{ token?: string; user: AuthUser }>(res);
+  if (data.token) {
+    setAuthToken(data.token);
+  }
   return data;
+}
+
+export async function bootstrapAuthSession(): Promise<AuthUser> {
+  if (!activeBootstrapPromise) {
+    activeBootstrapPromise = (async () => {
+      const existingUser = await fetchCurrentUser();
+      if (existingUser) {
+        return existingUser;
+      }
+      const guest = await initGuestSession();
+      return guest.user;
+    })().finally(() => {
+      activeBootstrapPromise = null;
+    });
+  }
+  return activeBootstrapPromise;
+}
+
+export async function logoutAccount(): Promise<void> {
+  try {
+    const res = await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: authHeaders(),
+    });
+    await parseJsonResponse<{ ok: boolean }>(res);
+  } finally {
+    setAuthToken(null);
+  }
 }
 
 export async function registerAccount(params: {
@@ -58,6 +118,7 @@ export async function registerAccount(params: {
 }): Promise<{ token: string; user: AuthUser }> {
   const res = await fetch('/api/auth/register', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
@@ -72,6 +133,7 @@ export async function loginAccount(params: {
 }): Promise<{ token: string; user: AuthUser }> {
   const res = await fetch('/api/auth/login', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
@@ -81,7 +143,10 @@ export async function loginAccount(params: {
 }
 
 export async function fetchDocuments(): Promise<ResearchDocument[]> {
-  const res = await fetch('/api/documents', { headers: authHeaders() });
+  const res = await fetch('/api/documents', {
+    credentials: 'same-origin',
+    headers: authHeaders(),
+  });
   const data = await parseJsonResponse<{ documents: ResearchDocument[] }>(res);
   return data.documents;
 }
@@ -91,6 +156,7 @@ export async function uploadDocumentFile(file: File): Promise<ResearchDocument> 
   form.append('file', file);
   const res = await fetch('/api/documents/upload', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: authHeaders(),
     body: form,
   });
@@ -104,6 +170,7 @@ export async function ingestDocumentText(params: {
 }): Promise<ResearchDocument> {
   const res = await fetch('/api/documents/text', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
@@ -114,13 +181,17 @@ export async function ingestDocumentText(params: {
 export async function deleteDocument(id: string): Promise<void> {
   const res = await fetch(`/api/documents/${encodeURIComponent(id)}`, {
     method: 'DELETE',
+    credentials: 'same-origin',
     headers: authHeaders(),
   });
   await parseJsonResponse<{ deleted: boolean }>(res);
 }
 
 export async function fetchSessions(): Promise<ResearchSession[]> {
-  const res = await fetch('/api/sessions', { headers: authHeaders() });
+  const res = await fetch('/api/sessions', {
+    credentials: 'same-origin',
+    headers: authHeaders(),
+  });
   const data = await parseJsonResponse<{ sessions: ResearchSession[] }>(res);
   return data.sessions;
 }
@@ -128,6 +199,7 @@ export async function fetchSessions(): Promise<ResearchSession[]> {
 export async function createSession(documentIds: string[]): Promise<ResearchSession> {
   const res = await fetch('/api/sessions', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ documentIds }),
   });
@@ -138,6 +210,7 @@ export async function createSession(documentIds: string[]): Promise<ResearchSess
 export async function deleteSession(id: string): Promise<void> {
   const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`, {
     method: 'DELETE',
+    credentials: 'same-origin',
     headers: authHeaders(),
   });
   await parseJsonResponse<{ deleted: boolean }>(res);
@@ -147,6 +220,7 @@ export async function exportSessionMarkdown(
   id: string
 ): Promise<{ markdown: string; filename: string }> {
   const res = await fetch(`/api/sessions/${encodeURIComponent(id)}/export`, {
+    credentials: 'same-origin',
     headers: authHeaders(),
   });
   return parseJsonResponse<{ markdown: string; filename: string }>(res);
@@ -216,6 +290,7 @@ export async function streamChatMessage(params: {
 }): Promise<void> {
   const res = await fetch('/api/chat/stream', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       question: params.question,
@@ -264,6 +339,7 @@ export async function streamComparison(params: {
 }): Promise<void> {
   const res = await fetch('/api/compare/stream', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       documentIds: params.documentIds,
@@ -301,6 +377,7 @@ export async function generateLiteratureMatrix(params: {
 }): Promise<LiteratureMatrixResult> {
   const res = await fetch('/api/intelligence/matrix', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
@@ -313,6 +390,7 @@ export async function runCorpusAnalysis(params: {
 }): Promise<CorpusAnalysisResult> {
   const res = await fetch('/api/intelligence/analysis', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
@@ -334,6 +412,7 @@ export async function streamReviewOrDraft(params: {
 }): Promise<void> {
   const res = await fetch('/api/intelligence/review/stream', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       mode: params.mode,
@@ -367,6 +446,7 @@ export async function streamReviewOrDraft(params: {
 
 export async function searchArxiv(query: string): Promise<ArxivPaper[]> {
   const res = await fetch(`/api/discover/arxiv?q=${encodeURIComponent(query)}`, {
+    credentials: 'same-origin',
     headers: authHeaders(),
   });
   const data = await parseJsonResponse<{ papers: ArxivPaper[] }>(res);
@@ -378,6 +458,7 @@ export async function importArxivPaper(
 ): Promise<{ document: ResearchDocument; importedFullPdf: boolean }> {
   const res = await fetch('/api/discover/import', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ paper }),
   });

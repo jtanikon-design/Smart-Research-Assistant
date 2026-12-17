@@ -8,17 +8,42 @@ import type {
   RetrievalMode,
   RetrievedCitation,
 } from '../shared/types.ts';
-import { embedTexts } from './gemini.ts';
-import { getChunksForUser, tryAtlasVectorSearch } from './store.ts';
+import { embedTexts, extractStructuredPaperSummary } from './gemini.ts';
+import {
+  MAX_KEYWORD_CANDIDATES,
+  getChunksForUser,
+  normalizeDocumentIds,
+  saveDocumentWithChunks,
+  searchKeywordCandidateChunks,
+  tryAtlasVectorSearch,
+  type AtlasVectorSearchHit,
+  type ChunkCandidate,
+} from './store.ts';
 
 export interface ExtractedPage {
   pageNumber: number;
   text: string;
 }
 
-const MAX_CHUNKS_PER_DOCUMENT = 120;
-const CHUNK_SIZE = 950;
-const CHUNK_OVERLAP = 180;
+export const MAX_CHUNKS_PER_DOCUMENT = 600;
+export const CHUNK_SIZE = 950;
+export const CHUNK_OVERLAP = 180;
+
+export class DocumentTooLargeError extends Error {
+  readonly maxChunks: number;
+  readonly pageCount: number;
+  readonly exceededAtPage: number;
+
+  constructor(params: { maxChunks: number; pageCount: number; exceededAtPage: number }) {
+    super(
+      `This document is too large to process completely (exceeded the ${params.maxChunks}-chunk limit at page ${params.exceededAtPage} of ${params.pageCount}). Split the document into smaller parts and upload them separately so no content is lost.`
+    );
+    this.name = 'DocumentTooLargeError';
+    this.maxChunks = params.maxChunks;
+    this.pageCount = params.pageCount;
+    this.exceededAtPage = params.exceededAtPage;
+  }
+}
 
 export async function extractPagesFromUpload(params: {
   buffer: Buffer;
@@ -29,6 +54,13 @@ export async function extractPagesFromUpload(params: {
   const isPdf = params.mimeType === 'application/pdf' || lower.endsWith('.pdf');
 
   if (isPdf) {
+    const headerSlice = params.buffer
+      .subarray(0, Math.min(params.buffer.length, 1024))
+      .toString('latin1');
+    if (!headerSlice.includes('%PDF-')) {
+      throw new Error('The uploaded file does not appear to be a valid PDF document.');
+    }
+
     const result = await extractText(new Uint8Array(params.buffer), {
       mergePages: false,
     });
@@ -96,15 +128,18 @@ export function buildOverlappingChunks(params: {
   userId: string;
   documentTitle: string;
   filename: string;
+  maxChunks?: number;
 }): Omit<DocumentChunk, 'embedding'>[] {
+  const maxChunks = params.maxChunks ?? MAX_CHUNKS_PER_DOCUMENT;
   const chunks: Omit<DocumentChunk, 'embedding'>[] = [];
   let chunkIndex = 0;
 
   for (const page of params.pages) {
-    const text = page.text;
+    const text = page.text.trim();
+    if (!text) continue;
     let start = 0;
 
-    while (start < text.length && chunks.length < MAX_CHUNKS_PER_DOCUMENT) {
+    while (start < text.length) {
       let end = Math.min(start + CHUNK_SIZE, text.length);
 
       if (end < text.length) {
@@ -120,7 +155,14 @@ export function buildOverlappingChunks(params: {
       }
 
       const slice = text.slice(start, end).trim();
-      if (slice.length >= 40 || (chunks.length === 0 && slice.length > 0)) {
+      if (slice.length > 0) {
+        if (chunks.length >= maxChunks) {
+          throw new DocumentTooLargeError({
+            maxChunks,
+            pageCount: params.pages.length,
+            exceededAtPage: page.pageNumber,
+          });
+        }
         chunks.push({
           id: crypto.randomUUID(),
           documentId: params.documentId,
@@ -139,7 +181,102 @@ export function buildOverlappingChunks(params: {
     }
   }
 
+  if (chunks.length === 0) {
+    throw new Error('No indexable text chunks could be extracted from this document.');
+  }
+
   return chunks;
+}
+
+export interface DocumentIngestionDeps {
+  extractSummary?: typeof extractStructuredPaperSummary;
+  embed?: typeof embedTexts;
+  persist?: typeof saveDocumentWithChunks;
+}
+
+export async function ingestDocumentPages(params: {
+  userId: string;
+  filename: string;
+  pages: ExtractedPage[];
+  overrideTitle?: string;
+  maxChunks?: number;
+  deps?: DocumentIngestionDeps;
+}): Promise<ResearchDocument> {
+  const validPages = params.pages
+    .map((p) => ({ pageNumber: p.pageNumber, text: cleanText(p.text) }))
+    .filter((p) => p.text.length > 0);
+
+  if (validPages.length === 0) {
+    throw new Error('No extractable text was found in this document.');
+  }
+
+  const documentId = `doc_${crypto.randomUUID()}`;
+  const provisionalTitle = params.overrideTitle?.trim() || params.filename;
+
+  // Build and validate all chunks before invoking external AI services or writing to storage.
+  // Throws DocumentTooLargeError if the document exceeds the safe chunk limit.
+  const rawChunks = buildOverlappingChunks({
+    pages: validPages,
+    documentId,
+    userId: params.userId,
+    documentTitle: provisionalTitle,
+    filename: params.filename,
+    maxChunks: params.maxChunks,
+  });
+
+  const combinedText = validPages.map((p) => p.text).join('\n\n');
+  const wordCount = combinedText.split(/\s+/).filter(Boolean).length;
+
+  const extractSummary = params.deps?.extractSummary ?? extractStructuredPaperSummary;
+  const embed = params.deps?.embed ?? embedTexts;
+  const persist = params.deps?.persist ?? saveDocumentWithChunks;
+
+  const extracted = await extractSummary(combinedText, params.filename);
+  const title = params.overrideTitle?.trim() || extracted.title;
+
+  const vectors = await embed(rawChunks.map((c) => c.text));
+  if (vectors.length !== rawChunks.length) {
+    throw new Error('Embedding generation failed: chunk and vector counts do not match.');
+  }
+
+  const chunks: DocumentChunk[] = rawChunks.map((chunk, i) => {
+    const embedding = vectors[i];
+    if (!Array.isArray(embedding) || embedding.length === 0) {
+      throw new Error(`Embedding generation returned an empty vector for chunk ${i + 1}.`);
+    }
+    return {
+      ...chunk,
+      documentTitle: title,
+      embedding,
+    };
+  });
+
+  const bibtex = buildBibtexEntry({
+    title,
+    authors: extracted.authors,
+    year: extracted.year,
+    filename: params.filename,
+  });
+
+  const storedPageCount = new Set(chunks.map((c) => c.pageNumber)).size;
+  const doc: ResearchDocument = {
+    id: documentId,
+    userId: params.userId,
+    filename: params.filename,
+    title,
+    authors: extracted.authors,
+    year: extracted.year,
+    pageCount: storedPageCount,
+    wordCount,
+    chunkCount: chunks.length,
+    status: 'indexed',
+    summary: extracted.summary,
+    bibtex,
+    createdAt: new Date().toISOString(),
+  };
+
+  await persist(doc, chunks);
+  return doc;
 }
 
 // --- Vector & BM25 Hybrid Scoring ---
@@ -197,7 +334,7 @@ function tokenize(text: string): string[] {
     .filter((token) => token.length >= 2 && !STOPWORDS.has(token));
 }
 
-function computeBm25Scores(query: string, chunks: DocumentChunk[]): Map<string, number> {
+function computeBm25Scores(query: string, chunks: ChunkCandidate[]): Map<string, number> {
   const scores = new Map<string, number>();
   const queryTerms = tokenize(query);
   if (queryTerms.length === 0 || chunks.length === 0) {
@@ -256,6 +393,30 @@ function computeBm25Scores(query: string, chunks: DocumentChunk[]): Map<string, 
   return scores;
 }
 
+export const MAX_VECTOR_CANDIDATES = 100;
+
+export interface RetrievalDiagnosticEvent {
+  event: 'atlas_vector_search_fallback';
+  mode: RetrievalMode;
+  status: 'error';
+  reason: string;
+  hasDocumentFilter: boolean;
+}
+
+export interface RetrievalDeps {
+  embed?: typeof embedTexts;
+  vectorSearch?: typeof tryAtlasVectorSearch;
+  keywordSearch?: typeof searchKeywordCandidateChunks;
+  loadAllChunks?: typeof getChunksForUser;
+  onDiagnostic?: (event: RetrievalDiagnosticEvent) => void;
+}
+
+function defaultDiagnosticLogger(event: RetrievalDiagnosticEvent): void {
+  console.warn(
+    `[RAG Retrieval Diagnostics] Atlas $vectorSearch failed (mode=${event.mode}, hasDocumentFilter=${event.hasDocumentFilter}): ${event.reason}. Falling back to local cosine retrieval.`
+  );
+}
+
 export async function retrieveRelevantChunks(params: {
   userId: string;
   query: string;
@@ -263,55 +424,189 @@ export async function retrieveRelevantChunks(params: {
   mode: RetrievalMode;
   topK?: number;
   ensurePerDocument?: boolean;
+  deps?: RetrievalDeps;
 }): Promise<{ citations: RetrievedCitation[]; metadata: RetrievalMetadata }> {
   const startedAt = Date.now();
   const topK = params.topK ?? 6;
-  const chunks = await getChunksForUser(params.userId, params.documentIds);
+  const scopedDocIds = normalizeDocumentIds(params.documentIds) ?? undefined;
+  const perDocQuota =
+    params.ensurePerDocument && scopedDocIds && scopedDocIds.length > 1
+      ? Math.max(2, Math.floor(topK / scopedDocIds.length))
+      : 0;
 
-  if (chunks.length === 0) {
+  const embed = params.deps?.embed ?? embedTexts;
+  const vectorSearch = params.deps?.vectorSearch ?? tryAtlasVectorSearch;
+  const keywordSearch = params.deps?.keywordSearch ?? searchKeywordCandidateChunks;
+  const loadAllChunks = params.deps?.loadAllChunks ?? getChunksForUser;
+  const onDiagnostic = params.deps?.onDiagnostic ?? defaultDiagnosticLogger;
+
+  const vectorLimit = Math.min(
+    MAX_VECTOR_CANDIDATES,
+    Math.max(
+      topK * 3,
+      scopedDocIds && perDocQuota > 0 ? scopedDocIds.length * perDocQuota * 2 : 0,
+      18
+    )
+  );
+  const keywordLimit = Math.min(
+    MAX_KEYWORD_CANDIDATES,
+    Math.max(
+      topK * 4,
+      scopedDocIds && perDocQuota > 0 ? scopedDocIds.length * perDocQuota * 2 : 0,
+      24
+    )
+  );
+
+  const semanticMap = new Map<string, number>();
+  let usedAtlasVectorSearch = false;
+  let fallbackReason: string | undefined;
+  let candidateChunks: ChunkCandidate[] = [];
+
+  if (params.mode === 'keyword') {
+    const queryTerms = tokenize(params.query);
+    const candidateMap = new Map<string, ChunkCandidate>();
+
+    const keywordHits = await keywordSearch({
+      userId: params.userId,
+      terms: queryTerms,
+      documentIds: scopedDocIds,
+      limit: keywordLimit,
+    });
+    for (const hit of keywordHits) {
+      candidateMap.set(hit.id, hit);
+    }
+
+    if (perDocQuota > 0 && scopedDocIds) {
+      for (const docId of scopedDocIds) {
+        let count = 0;
+        for (const chunk of candidateMap.values()) {
+          if (chunk.documentId === docId) count++;
+        }
+        if (count < perDocQuota) {
+          const extraHits = await keywordSearch({
+            userId: params.userId,
+            terms: queryTerms,
+            documentIds: [docId],
+            limit: perDocQuota,
+          });
+          for (const hit of extraHits) {
+            if (!candidateMap.has(hit.id)) {
+              candidateMap.set(hit.id, hit);
+            }
+          }
+        }
+      }
+    }
+
+    candidateChunks = Array.from(candidateMap.values());
+  } else {
+    // Execute Atlas Vector Search directly without loading the full chunk collection first.
+    const [queryEmbedding] = await embed([params.query]);
+    const atlasResult = await vectorSearch({
+      userId: params.userId,
+      queryEmbedding: queryEmbedding ?? [],
+      documentIds: scopedDocIds,
+      limit: vectorLimit,
+    });
+
+    if (atlasResult.status === 'ok') {
+      usedAtlasVectorSearch = true;
+      const candidateMap = new Map<string, ChunkCandidate>();
+
+      const recordAtlasHits = (hits: AtlasVectorSearchHit[]) => {
+        for (const hit of hits) {
+          const existingScore = semanticMap.get(hit.id);
+          if (existingScore === undefined || hit.vectorScore > existingScore) {
+            semanticMap.set(hit.id, hit.vectorScore);
+          }
+          if (!candidateMap.has(hit.id)) {
+            candidateMap.set(hit.id, hit);
+          }
+        }
+      };
+
+      recordAtlasHits(atlasResult.hits);
+
+      // Preserve per-document coverage for multi-paper synthesis without loading all chunks.
+      if (perDocQuota > 0 && scopedDocIds) {
+        for (const docId of scopedDocIds) {
+          let count = 0;
+          for (const chunk of candidateMap.values()) {
+            if (chunk.documentId === docId) count++;
+          }
+          if (count < perDocQuota) {
+            const perDocResult = await vectorSearch({
+              userId: params.userId,
+              queryEmbedding: queryEmbedding ?? [],
+              documentIds: [docId],
+              limit: perDocQuota,
+            });
+            if (perDocResult.status === 'ok') {
+              recordAtlasHits(perDocResult.hits);
+            }
+          }
+        }
+      }
+
+      if (params.mode === 'hybrid') {
+        const queryTerms = tokenize(params.query);
+        if (queryTerms.length > 0) {
+          const keywordHits = await keywordSearch({
+            userId: params.userId,
+            terms: queryTerms,
+            documentIds: scopedDocIds,
+            limit: keywordLimit,
+          });
+          for (const hit of keywordHits) {
+            if (!candidateMap.has(hit.id)) {
+              candidateMap.set(hit.id, hit);
+            }
+          }
+        }
+      }
+
+      candidateChunks = Array.from(candidateMap.values());
+    } else {
+      // Explicit fallback when Atlas Vector Search is unconfigured or errored.
+      if (atlasResult.status === 'error') {
+        fallbackReason = atlasResult.reason || 'Atlas vector search failed.';
+        onDiagnostic({
+          event: 'atlas_vector_search_fallback',
+          mode: params.mode,
+          status: 'error',
+          reason: fallbackReason,
+          hasDocumentFilter: Boolean(scopedDocIds && scopedDocIds.length > 0),
+        });
+      }
+
+      const localChunks = await loadAllChunks(params.userId, scopedDocIds);
+      for (const chunk of localChunks) {
+        const sim = cosineSimilarity(queryEmbedding ?? [], chunk.embedding);
+        semanticMap.set(chunk.id, Math.max(0, sim));
+      }
+      candidateChunks = localChunks;
+    }
+  }
+
+  if (candidateChunks.length === 0) {
     return {
       citations: [],
       metadata: {
         mode: params.mode,
         latencyMs: Date.now() - startedAt,
         searchedChunks: 0,
-        usedAtlasVectorSearch: false,
+        usedAtlasVectorSearch,
+        ...(fallbackReason ? { fallbackReason } : {}),
       },
     };
   }
 
-  const semanticMap = new Map<string, number>();
-  let usedAtlasVectorSearch = false;
-
-  if (params.mode === 'hybrid' || params.mode === 'semantic') {
-    const [queryEmbedding] = await embedTexts([params.query]);
-
-    const atlasHits = await tryAtlasVectorSearch({
-      userId: params.userId,
-      queryEmbedding,
-      documentIds: params.documentIds,
-      limit: Math.max(topK * 3, 18),
-    });
-
-    if (atlasHits && atlasHits.length > 0) {
-      usedAtlasVectorSearch = true;
-      for (const hit of atlasHits) {
-        semanticMap.set(hit.id, hit.vectorScore);
-      }
-    } else {
-      for (const chunk of chunks) {
-        const sim = cosineSimilarity(queryEmbedding, chunk.embedding);
-        semanticMap.set(chunk.id, Math.max(0, sim));
-      }
-    }
-  }
-
   const keywordMap =
     params.mode === 'hybrid' || params.mode === 'keyword'
-      ? computeBm25Scores(params.query, chunks)
+      ? computeBm25Scores(params.query, candidateChunks)
       : new Map<string, number>();
 
-  const scored = chunks.map((chunk) => {
+  const scored = candidateChunks.map((chunk) => {
     const semanticScore = semanticMap.get(chunk.id) ?? 0;
     const keywordScore = keywordMap.get(chunk.id) ?? 0;
 
@@ -336,12 +631,11 @@ export async function retrieveRelevantChunks(params: {
 
   let selected: typeof scored = [];
 
-  if (params.ensurePerDocument && params.documentIds && params.documentIds.length > 1) {
+  if (perDocQuota > 0 && scopedDocIds) {
     // Guarantee balanced coverage across every selected paper for comparison
-    const perDocQuota = Math.max(2, Math.floor(topK / params.documentIds.length));
     const seen = new Set<string>();
 
-    for (const docId of params.documentIds) {
+    for (const docId of scopedDocIds) {
       const docHits = scored.filter((item) => item.chunk.documentId === docId).slice(0, perDocQuota);
       for (const hit of docHits) {
         if (!seen.has(hit.chunk.id)) {
@@ -380,8 +674,9 @@ export async function retrieveRelevantChunks(params: {
     metadata: {
       mode: params.mode,
       latencyMs: Date.now() - startedAt,
-      searchedChunks: chunks.length,
+      searchedChunks: candidateChunks.length,
       usedAtlasVectorSearch,
+      ...(fallbackReason ? { fallbackReason } : {}),
     },
   };
 }

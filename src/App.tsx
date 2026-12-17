@@ -33,14 +33,17 @@ import { BrandMark, ResearchOrb } from './components/ResearchOrb.tsx';
 import { SourceInspector } from './components/SourceInspector.tsx';
 import { UploadModal } from './components/UploadModal.tsx';
 import {
+  bootstrapAuthSession,
   createSession,
   deleteDocument,
   deleteSession,
   downloadTextFile,
   exportSessionMarkdown,
   fetchDocuments,
+  fetchHealth,
   fetchSessions,
   initGuestSession,
+  logoutAccount,
   streamChatMessage,
 } from './lib/api.ts';
 import type {
@@ -167,16 +170,58 @@ export default function App() {
     setActiveSessionId((prev) => (prev && sess.some((s) => s.id === prev) ? prev : null));
   };
 
+  const [isRetryingDb, setIsRetryingDb] = useState(false);
+
+  const handleRetryDatabaseConnection = async () => {
+    if (isRetryingDb) return;
+    setIsRetryingDb(true);
+    try {
+      const health = await fetchHealth(true);
+      if (health.database.status === 'connected') {
+        setChatError(null);
+        await loadWorkspaceData();
+      } else {
+        setChatError(
+          health.database.reason ||
+            'MongoDB Atlas is still unreachable. Verify your current IP in Atlas Network Access, cluster status, and connection settings.'
+        );
+      }
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Retry failed.');
+    } finally {
+      setIsRetryingDb(false);
+    }
+  };
+
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        const guest = await initGuestSession();
+        const [sessionUser, health] = await Promise.all([bootstrapAuthSession(), fetchHealth()]);
         if (!active) return;
-        setUser(guest.user);
-        await loadWorkspaceData();
+        setUser(sessionUser);
+        if (health.database.status === 'connected') {
+          await loadWorkspaceData();
+        } else if (health.database.status === 'not_configured') {
+          setChatError(
+            'MongoDB is not configured. Add MONGODB_URI in Settings > Secrets and restart the server.'
+          );
+        } else if (health.database.reason?.includes('Invalid scheme')) {
+          setChatError(
+            'Invalid MONGODB_URI format in Settings > Secrets. Make sure the value starts with mongodb+srv:// or mongodb://.'
+          );
+        } else {
+          setChatError(
+            health.database.reason ||
+              'MongoDB Atlas is currently unreachable. Verify your MONGODB_URI, cluster status, and current IP in Atlas Network Access.'
+          );
+        }
       } catch (err) {
-        console.error('Workspace bootstrap failed:', err);
+        if (active) {
+          setChatError(
+            err instanceof Error ? err.message : 'Unable to initialize workspace.'
+          );
+        }
       } finally {
         if (active) setIsInitializing(false);
       }
@@ -287,13 +332,23 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
-    const guest = await initGuestSession();
-    setUser(guest.user);
-    setScopedDocIds([]);
-    setActiveSessionId(null);
-    setInspectedMessageId(null);
-    setActiveCitationIndex(null);
-    await loadWorkspaceData();
+    try {
+      await logoutAccount();
+      const guest = await initGuestSession({ forceNew: true });
+      setUser(guest.user);
+      setScopedDocIds([]);
+      setActiveSessionId(null);
+      setInspectedMessageId(null);
+      setActiveCitationIndex(null);
+      setDocuments([]);
+      setSessions([]);
+      const health = await fetchHealth();
+      if (health.database.status === 'connected') {
+        await loadWorkspaceData();
+      }
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Failed to sign out.');
+    }
   };
 
   const handleAuthenticated = async (authedUser: AuthUser) => {
@@ -1061,8 +1116,18 @@ export default function App() {
               {renderCommandComposer(false)}
 
               {chatError && (
-                <div className="p-3.5 text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl">
-                  {chatError}
+                <div className="p-3.5 text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <span>{chatError}</span>
+                  {chatError.includes('MongoDB') && (
+                    <button
+                      type="button"
+                      disabled={isRetryingDb}
+                      onClick={() => void handleRetryDatabaseConnection()}
+                      className="self-start sm:self-auto px-3 py-1.5 text-xs font-medium text-red-800 bg-white border border-red-200 hover:bg-red-100 rounded-lg whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      {isRetryingDb ? 'Retrying...' : 'Retry Connection'}
+                    </button>
+                  )}
                 </div>
               )}
 

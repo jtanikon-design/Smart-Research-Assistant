@@ -58,6 +58,7 @@ export interface RetrievalMetadata {
   latencyMs: number;
   searchedChunks: number;
   usedAtlasVectorSearch: boolean;
+  fallbackReason?: string;
 }
 
 export interface ChatMessage {
@@ -93,7 +94,8 @@ export interface SystemStatusResponse {
     provider: 'mongodb';
     name: string;
     status: 'connected' | 'not_configured' | 'disconnected';
-    activeBackend: 'mongodb' | 'memory-fallback';
+    activeBackend: 'mongodb' | 'unavailable';
+    reason?: string;
   };
 }
 
